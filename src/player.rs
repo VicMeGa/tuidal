@@ -49,7 +49,7 @@ impl Player {
         }
     }
 
-    pub fn play(&mut self, url: &str, info: TrackInfo) {
+    pub fn play(&mut self, url: &str, info: TrackInfo, resume: Option<(u64, bool)>) {
         self.stop();
         self.current = Some(info);
         self.elapsed = Duration::ZERO;
@@ -65,8 +65,20 @@ impl Player {
             format!("--input-ipc-server={}", socket_path()),
             format!("--volume={}", self.volume),
         ];
+        if let Some((secs, paused)) = resume {
+            mpv_args.push(format!("--start={secs}"));
+            if paused {
+                mpv_args.push("--pause=yes".to_string());
+            }
+        }
         #[cfg(target_os = "linux")]
-        mpv_args.push("--audio-device=alsa/default".to_string());
+        // En esta máquina mpv no abre el dispositivo por defecto sin este flag.
+        // Para apuntar a otro dispositivo/DAC: TUIDAL_AUDIO_DEVICE=alsa/<card>
+        // (nombres disponibles con `mpv --audio-device=help`).
+        mpv_args.push(format!(
+            "--audio-device={}",
+            std::env::var("TUIDAL_AUDIO_DEVICE").unwrap_or_else(|_| "alsa/default".to_string())
+        ));
         mpv_args.push(url.to_string());
 
         let child = Command::new("mpv")
@@ -80,6 +92,13 @@ impl Player {
             Ok(c) => {
                 self.process = Some(c);
                 self.state = PlayerState::Playing;
+                if let Some((secs, paused)) = resume {
+                    self.elapsed = Duration::from_secs(secs);
+                    if paused {
+                        self.state = PlayerState::Paused;
+                        self.last_tick = None;
+                    }
+                }
             }
             Err(_) => {
                 // fallback: ffplay (no tiene IPC pero al menos reproduce)
@@ -262,6 +281,14 @@ impl Player {
     pub fn elapsed_str(&self) -> String {
         let s = self.elapsed.as_secs();
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.process.take() {
+            let _ = child.kill();
+        }
     }
 }
 

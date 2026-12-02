@@ -10,13 +10,17 @@ A terminal music player for Tidal, built with Rust and ratatui. Streams lossless
 
 ## Features
 
-- 🎵 Stream FLAC lossless and HiRes audio
+- 🎵 Stream FLAC lossless and HiRes audio (with automatic quality fallback)
 - 🖼️ Album art rendered inline (Kitty terminal)
-- 🔍 Search tracks
-- 📋 Queue management
-- 📚 Library — playlists, mixes, favorites
+- 🎤 Synced lyrics (LRC) in the Now tab
+- 🔍 Multi-section search — tracks, albums, artists, playlists — with pagination (`m`) and input history (`↑`/`↓`)
+- 📋 Queue management (add, remove, next/prev, shuffle, repeat)
+- 📚 Library — playlists, mixes, favorite tracks, favorite albums (drill-down views)
 - ⚡ Non-blocking UI with async background operations
 - 🔑 OAuth Device Flow authentication (no password required)
+- 🌐 i18n — ES / EN / DE / RO (`Alt+L`)
+- 🔌 REST API on `127.0.0.1:7837` + MPRIS2 desktop integration
+- ⚙️ Settings (language, quality, volume) persisted to `~/.config/tuidal/settings.json`
 
 ---
 
@@ -25,6 +29,7 @@ A terminal music player for Tidal, built with Rust and ratatui. Streams lossless
 ### System
 
 - [Rust](https://rustup.rs/) (edition 2024)
+- OpenSSL development package (`libssl-dev` on Ubuntu, `openssl-devel` on Fedora) — required to build
 - [mpv](https://mpv.io/) — audio playback
 - [Python 3.10+](https://www.python.org/) with [tidalapi](https://github.com/EbbLabs/python-tidal)
 - [Kitty terminal](https://sw.kovidgoyal.net/kitty/) — for album art (optional)
@@ -106,6 +111,20 @@ cargo run # or ./target/release/tuidal
 
 If not set, tuidal defaults to running `python3` from your system PATH. This makes tuidal portable across environments, virtualenvs, and OS distributions.
 
+### Audio Output Device (`TUIDAL_AUDIO_DEVICE`)
+
+By default tuidal tells mpv to use `alsa/default`. To send audio to a specific device (e.g. a DAC), set the variable to any mpv device name before running:
+
+```bash
+mpv --audio-device=help          # list available device names
+export TUIDAL_AUDIO_DEVICE="alsa/CARD_NAME"
+cargo run
+```
+
+With PipeWire/PulseAudio the system default usually switches to a newly connected DAC automatically, so tuidal follows it without any configuration. The variable is only needed to pin a device explicitly.
+
+Changing quality with `Alt+1`/`Alt+2`/`Alt+3` re-streams the current track at the new quality, resuming from the same position (and keeping pause state).
+
 ---
 
 ## Tidal Authentication
@@ -168,20 +187,21 @@ cargo run
 | `1` / `2` / `3` / `4` | Jump to Search / Queue / Now / Library tab |
 | `?` | Toggle help menu |
 | `Ctrl+U` | Clear search results and input |
-| `m` | Load more results (Search tab, content focus) |
-| `Enter` | Play selected / drill-down into playlist/mix/album |
+| `Ctrl+C` | Force quit |
+| `m` | Load more results (Search tab) |
+| `Enter` | Play selected / drill-down into playlist/mix/album / re-search by artist name |
 | `Space` | Pause / Resume |
 | `n` / `p` | Next / Previous track |
-| `←` / `→` | Seek backward / forward |
+| `←` / `→` | Seek backward / forward (in Library/Search: focus & drill-down navigation) |
 | `+` / `-` | Volume up / down |
 | `Tab` | Cycle tabs (Search → Queue → Now → Library) |
 | `i` | Open Library (last section) |
 | `F` | Open Library → Favorite Tracks |
-| `A` | Open Library → Favorite Albums (add-all in Library) |
+| `A` | Add all tracks to queue (in drill-down / FavTracks view) — otherwise open Library → Favorite Albums |
 | `j` / `k` or `↓` / `↑` | Navigate list / change section (sidebar) |
 | `↑` / `↓` (in search input) | Browse search history |
-| `h` / `l` or `←` / `→` | Focus sidebar / content (in Library) |
-| `Esc` | Close help / back from drill-down view |
+| `h` / `l` or `←` / `→` | Focus sidebar / content (in Library / Search) |
+| `Esc` | Close help / back from drill-down view / cancel login |
 | `a` | Add track to queue (in drill-down / FavTracks) |
 | `d` | Delete track from queue (Queue tab only) |
 | `Alt+1` | Quality: HiRes FLAC 24bit |
@@ -198,12 +218,23 @@ cargo run
 ```
 tuidal/
 ├── src/
-│   ├── main.rs       # Entry point, event loop
-│   ├── app.rs        # Application state and background tasks
-│   ├── ui.rs         # Terminal UI rendering (ratatui)
-│   ├── tidal.rs      # Rust client — calls tidal.py as subprocess
-│   └── player.rs     # mpv subprocess wrapper
-├── tidal.py          # Python bridge to tidalapi
+│   ├── main.rs             # Entry point, event loop, keybindings
+│   ├── app.rs              # Application state, AppEvent dispatch
+│   ├── app/
+│   │   ├── events.rs       # Async event handlers (SearchDone, StreamReady, …)
+│   │   ├── queue.rs        # Queue and playback actions
+│   │   ├── search.rs       # SearchState, search history, dedup
+│   │   └── library_logic.rs# Library navigation and section loading
+│   ├── library.rs          # LibraryState, sections, drill-down view
+│   ├── ui.rs               # Terminal UI rendering (ratatui)
+│   ├── tidal.rs            # Rust client — JSON-RPC to tidal.py daemon
+│   ├── tasks.rs            # Background tokio tasks (search, stream, …)
+│   ├── player.rs           # mpv subprocess wrapper (IPC Unix socket)
+│   ├── api.rs              # REST server (Axum, port 7837)
+│   ├── mpris.rs            # MPRIS2 D-Bus integration
+│   ├── settings.rs         # Settings persistence (~/.config/tuidal/settings.json)
+│   └── i18n.rs             # Localization ES/EN/DE/RO
+├── tidal.py                # Python bridge to tidalapi (daemon + CLI)
 └── Cargo.toml
 ```
 
@@ -229,20 +260,40 @@ Rust TUI  ──subprocess──►  tidal.py  ──►  Tidal API
 ratatui       = "0.29"
 crossterm     = { version = "0.28", features = ["event-stream"] }
 tokio         = { version = "1", features = ["full"] }
-reqwest       = { version = "0.12", features = ["json", "blocking"] }
-serde         = { version = "1", features = ["derive"] }
+serde         = { version = "1", features = ["derive", "rc"] }
 serde_json    = "1"
 anyhow        = "1"
+dirs          = "5"
 libc          = "0.2"
-ratatui-image = "6"
+ratatui-image = { version = "6", default-features = false }
 image         = "0.25"
+reqwest       = { version = "0.12", features = ["json"] }
+open          = "5"
+axum          = "0.8"
+zbus          = "5"
 ```
+
+---
+
+## REST API & MPRIS
+
+tuidal exposes a REST API on `127.0.0.1:7837` for external control (Raycast, scripts):
+
+```bash
+curl -X POST localhost:7837/play-pause
+curl -X POST "localhost:7837/just-play?q=daft punk"
+curl localhost:7837/status
+```
+
+It also registers on D-Bus as `org.mpris.MediaPlayer2.tuidal` (MPRIS2), so desktop media keys and widgets work out of the box.
 
 ---
 
 ## Notes
 
-- Audio quality depends on your Tidal subscription. If HiRes is unavailable for a track, tuidal automatically falls back to Lossless, then High.
+- Audio quality depends on your Tidal subscription. If HiRes is unavailable for a track, tuidal automatically falls back to Lossless, then High. The status bar shows the quality Tidal actually serves.
+- HiRes FLAC is delivered as a DASH (MPD) manifest served over a local HTTP endpoint; this requires an mpv/ffmpeg build with the `dash` demuxer (standard on Linux).
+- Changing quality (`Alt+1/2/3`) applies immediately: the current track restarts at the new quality, resuming at the same position.
 - Album art requires the Kitty terminal. In other terminals, a placeholder is shown.
 - This project uses tidalapi, an unofficial Tidal API client. Use it only for personal use and in accordance with Tidal's terms of service.
 

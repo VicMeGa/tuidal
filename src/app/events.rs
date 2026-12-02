@@ -125,7 +125,12 @@ impl App {
             info.sample_rate,
             info.codec.to_uppercase()
         );
-        self.player.play(&info.url, ti);
+        let resume = self
+            .pending_resume
+            .take()
+            .filter(|(g, _, _)| *g == generation)
+            .map(|(_, secs, paused)| (secs, paused));
+        self.player.play(&info.url, ti, resume);
         self.loading = false;
         self.auto_advance = true;
         self.load_cover_bg(track.id);
@@ -250,5 +255,10 @@ impl App {
         self.loading = false;
         let count = self.library.fav_albums.as_ref().map_or(0, |a| a.len());
         self.status_msg = self.lang.fav_albums_loaded(count);
+    }
+
+    pub fn handle_load_error(&mut self, error: String) {
+        self.status_msg = self.lang.load_error(&error);
+        self.loading = false;
     }
 }

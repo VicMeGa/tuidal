@@ -141,8 +141,20 @@ pub fn poll_auth(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>) {
 
 pub fn library(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
-        let playlists = tidal.get_user_playlists().await.unwrap_or_default();
-        let mixes = tidal.get_user_mixes().await.unwrap_or_default();
+        let playlists = match tidal.get_user_playlists().await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
+                return;
+            }
+        };
+        let mixes = match tidal.get_user_mixes().await {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
+                return;
+            }
+        };
         let _ = tx.send(AppEvent::LibraryLoaded { playlists, mixes });
     });
 }
@@ -154,10 +166,7 @@ pub fn playlist_tracks(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEve
                 let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
             }
             Err(e) => {
-                let _ = tx.send(AppEvent::StreamError {
-                    error: e.to_string(),
-                    generation: 0,
-                });
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
             }
         }
     });
@@ -170,10 +179,7 @@ pub fn mix_tracks(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>, 
                 let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
             }
             Err(e) => {
-                let _ = tx.send(AppEvent::StreamError {
-                    error: e.to_string(),
-                    generation: 0,
-                });
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
             }
         }
     });
@@ -186,10 +192,7 @@ pub fn fav_tracks(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>) 
                 let _ = tx.send(AppEvent::FavTracksLoaded(t));
             }
             Err(e) => {
-                let _ = tx.send(AppEvent::StreamError {
-                    error: e.to_string(),
-                    generation: 0,
-                });
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
             }
         }
     });
@@ -202,10 +205,7 @@ pub fn fav_albums(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>) 
                 let _ = tx.send(AppEvent::FavAlbumsLoaded(a));
             }
             Err(e) => {
-                let _ = tx.send(AppEvent::StreamError {
-                    error: e.to_string(),
-                    generation: 0,
-                });
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
             }
         }
     });
@@ -218,10 +218,7 @@ pub fn album_tracks(tidal: Arc<TidalDaemonClient>, tx: UnboundedSender<AppEvent>
                 let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
             }
             Err(e) => {
-                let _ = tx.send(AppEvent::StreamError {
-                    error: e.to_string(),
-                    generation: 0,
-                });
+                let _ = tx.send(AppEvent::LoadError(e.to_string()));
             }
         }
     });

@@ -467,6 +467,15 @@ impl Lang {
         }
     }
 
+    pub fn load_error(self, e: &str) -> String {
+        match self {
+            Lang::Es => format!("✗ Error cargando: {e}"),
+            Lang::En => format!("✗ Load error: {e}"),
+            Lang::De => format!("✗ Ladefehler: {e}"),
+            Lang::Ro => format!("✗ Eroare la încărcare: {e}"),
+        }
+    }
+
     pub fn searching(self, q: &str) -> String {
         match self {
             Lang::Es => format!("Buscando \"{q}\"..."),

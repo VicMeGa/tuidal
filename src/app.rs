@@ -72,6 +72,7 @@ pub enum AppEvent {
     ApiCmd(ApiCommand),
     LyricsReady(Lyrics),
     LyricsError,
+    LoadError(String),
 }
 
 pub enum ApiCommand {
@@ -177,6 +178,9 @@ pub struct App {
     pub repeat: RepeatMode,
 
     pub lyrics: Option<Lyrics>,
+
+    /// (generación del stream, segundos, pausado) — reanudar tras cambiar calidad.
+    pub pending_resume: Option<(u64, u64, bool)>,
 }
 
 impl App {
@@ -215,6 +219,7 @@ impl App {
             shuffle: false,
             repeat: RepeatMode::All,
             lyrics: None,
+            pending_resume: None,
         }
     }
 
@@ -260,6 +265,7 @@ impl App {
             AppEvent::StreamError { error, generation } => {
                 self.handle_stream_error(error, generation)
             }
+            AppEvent::LoadError(e) => self.handle_load_error(e),
             AppEvent::AuthStarted {
                 url,
                 code,
@@ -363,7 +369,6 @@ impl App {
                     self.stream_track_bg(track, qi);
                 }
             },
-            _ => {}
         }
     }
 
@@ -445,6 +450,9 @@ impl App {
     }
 
     fn load_cover_bg(&mut self, track_id: u64) {
+        if self.picker.is_none() {
+            return;
+        }
         tasks::cover(self.tidal.clone(), self.tx(), track_id);
     }
 
@@ -463,6 +471,25 @@ impl App {
         self.status_msg = self.lang.quality_changed(q.label());
         tasks::set_quality(self.tidal.clone(), q.as_api_str().to_string());
         self.save_settings();
+
+        // Aplicar la nueva calidad al track en curso, reanudando posición/pausa.
+        let is_active = matches!(
+            self.player.state,
+            crate::player::PlayerState::Playing | crate::player::PlayerState::Paused
+        );
+        let target = Self::quality_restream_target(
+            is_active,
+            self.current_track_id.is_some(),
+            self.queue_index,
+        );
+        let secs = self.player.elapsed.as_secs();
+        let paused = self.player.state == crate::player::PlayerState::Paused;
+        if let Some(i) = target {
+            if let Some(track) = self.queue.get(i).cloned() {
+                self.stream_track_bg(track, i);
+                self.pending_resume = Some((self.stream_generation, secs, paused));
+            }
+        }
     }
 
     pub fn next_tab(&mut self) {
@@ -824,8 +851,9 @@ mod tests {
 
     fn make_app_for_test() -> App {
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let python = std::env::var("TUIDAL_PYTHON_PATH").unwrap_or_else(|_| "python3".to_string());
         let tidal = rt.block_on(async {
-            crate::tidal::TidalDaemonClient::spawn("tidal.py", "python3", "LOSSLESS")
+            crate::tidal::TidalDaemonClient::spawn("tidal.py", &python, "LOSSLESS")
                 .await
                 .expect("tidal.py must exist for this test")
         });
@@ -1036,5 +1064,60 @@ mod tests {
         assert_eq!(app.search.focus, SearchFocus::Content);
         assert_eq!(app.search.active_section, SearchSection::Artists);
         assert_ne!(app.status_msg, "Búsqueda limpiada");
+    }
+
+    #[test]
+    fn test_next_index_wraps_without_shuffle() {
+        assert_eq!(App::next_index(3, Some(0), false), 1);
+        assert_eq!(App::next_index(3, Some(2), false), 0);
+        assert_eq!(App::next_index(0, None, false), 0);
+    }
+
+    #[test]
+    fn test_next_index_shuffle_never_repeats_current() {
+        for _ in 0..50 {
+            assert_eq!(App::next_index(2, Some(1), true), 0);
+        }
+        for _ in 0..50 {
+            let i = App::next_index(5, Some(3), true);
+            assert_ne!(i, 3);
+            assert!(i < 5);
+        }
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_one_repeats_current() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(1), RepeatMode::One, false),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_off_stops_at_end() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(2), RepeatMode::Off, false),
+            None
+        );
+        assert_eq!(
+            App::auto_advance_index(3, Some(0), RepeatMode::Off, false),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_all_wraps() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(2), RepeatMode::All, false),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn test_quality_restream_target() {
+        assert_eq!(App::quality_restream_target(true, true, Some(3)), Some(3));
+        assert_eq!(App::quality_restream_target(false, true, Some(3)), None);
+        assert_eq!(App::quality_restream_target(true, false, Some(3)), None);
+        assert_eq!(App::quality_restream_target(true, true, None), None);
     }
 }

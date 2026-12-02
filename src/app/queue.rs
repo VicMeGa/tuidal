@@ -114,14 +114,60 @@ impl App {
         self.stream_track_bg(track, queue_index);
     }
 
+    /// Índice siguiente para salto manual (`n` / MPRIS next).
+    /// Con shuffle elige un índice distinto del actual.
+    pub(crate) fn next_index(len: usize, current: Option<usize>, shuffle: bool) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        if shuffle && len > 1 {
+            let cur = current.unwrap_or(0) % len;
+            // shortcut: pseudoaleatorio por reloj sin crate; suficiente para un TUI personal.
+            let r = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as usize)
+                .unwrap_or(0);
+            let mut idx = r % (len - 1);
+            if idx >= cur {
+                idx += 1;
+            }
+            return idx;
+        }
+        match current {
+            Some(i) if i + 1 < len => i + 1,
+            _ => 0,
+        }
+    }
+
+    /// Índice para auto-advance al terminar un track. `None` → detener.
+    pub(crate) fn auto_advance_index(
+        len: usize,
+        current: Option<usize>,
+        repeat: crate::app::RepeatMode,
+        shuffle: bool,
+    ) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        if repeat == crate::app::RepeatMode::One {
+            return Some(current.unwrap_or(0) % len);
+        }
+        if shuffle && len > 1 {
+            return Some(Self::next_index(len, current, true));
+        }
+        match current {
+            Some(i) if i + 1 < len => Some(i + 1),
+            Some(_) if repeat == crate::app::RepeatMode::All => Some(0),
+            Some(_) => None,
+            None => Some(0),
+        }
+    }
+
     pub fn play_next_bg(&mut self) {
         if self.queue.is_empty() {
             return;
         }
-        let next = match self.queue_index {
-            Some(i) if i + 1 < self.queue.len() => i + 1,
-            _ => 0,
-        };
+        let next = Self::next_index(self.queue.len(), self.queue_index, self.shuffle);
         let track = self.queue[next].clone();
         self.stream_track_bg(track, next);
     }
@@ -138,8 +184,23 @@ impl App {
         self.stream_track_bg(track, prev);
     }
 
+    /// Índice a re-transmitir cuando cambia la calidad en mitad de reproducción.
+    /// `None` si no hay reproducción activa o no hay track en curso.
+    pub(crate) fn quality_restream_target(
+        is_active: bool,
+        has_track: bool,
+        queue_index: Option<usize>,
+    ) -> Option<usize> {
+        if is_active && has_track {
+            queue_index
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn stream_track_bg(&mut self, track: Track, queue_index: usize) {
         self.auto_advance = false;
+        self.pending_resume = None;
         self.stream_generation += 1;
         let generation = self.stream_generation;
         self.queue_index = Some(queue_index);

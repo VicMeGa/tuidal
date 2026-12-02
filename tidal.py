@@ -18,7 +18,11 @@ Modos:
   python3 tidal.py album_tracks <id>
 """
 
+import base64
+import functools
+import http.server
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -38,6 +42,22 @@ FALLBACK_CHAIN = {
     "LOSSLESS":        ["LOSSLESS", "HIGH"],
     "HIGH":            ["HIGH"],
 }
+
+# Ranking de la calidad real que reporta playbackinfo, para decidir si un
+# eslabón cumple el nivel pedido antes de parar la cadena.
+QUALITY_RANK = {
+    "LOW": 0,
+    "HIGH": 1,
+    "LOSSLESS": 2,
+    "HI_RES": 3,
+    "HI_RES_LOSSLESS": 4,
+}
+
+# El MPD/DASH de HiRes se sirve por HTTP local: mpv bloquea `https` al abrir
+# archivos locales (whitelist), pero no al abrir una URL de red.
+MPD_DIR = Path("/tmp") / f"tuidal-dash-{os.getpid()}"
+MPD_FILE = "manifest.mpd"
+_mpd_server = None
 
 
 def out(data):
@@ -147,28 +167,103 @@ def handle_search(session, query, limit=10, offset=0):
     }
 
 
+def _silent_server():
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    return http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        functools.partial(QuietHandler, directory=str(MPD_DIR)),
+    )
+
+
+def _mpd_url(manifest_b64):
+    """Escribe el MPD (base64 -> XML) y devuelve su URL HTTP local."""
+    global _mpd_server
+    MPD_DIR.mkdir(exist_ok=True)
+    (MPD_DIR / MPD_FILE).write_text(base64.b64decode(manifest_b64).decode("utf-8"))
+    if _mpd_server is None:
+        _mpd_server = _silent_server()
+        threading.Thread(target=_mpd_server.serve_forever, daemon=True).start()
+    port = _mpd_server.server_address[1]
+    return f"http://127.0.0.1:{port}/{MPD_FILE}"
+
+
+def _cleanup_mpd():
+    try:
+        (MPD_DIR / MPD_FILE).unlink(missing_ok=True)
+        MPD_DIR.rmdir()
+    except OSError:
+        pass
+
+
 def handle_stream(session, track_id, quality=None):
     q_str = quality or "LOSSLESS"
+    chain = FALLBACK_CHAIN.get(q_str, ["LOSSLESS", "HIGH"])
     last_error = ""
-    for q in FALLBACK_CHAIN.get(q_str, ["LOSSLESS", "HIGH"]):
+    for q in chain:
         tmp_session = make_session(quality=QUALITY_MAP[q])
         if not load_session(tmp_session):
             raise Exception("No autenticado")
         try:
             track = tmp_session.track(track_id)
-            url = track.get_url()
-            if url:
+        except Exception as e:
+            last_error = str(e)
+            continue
+
+        # 1) playbackinfo (manifest): única vía que entrega HiRes real.
+        #    - BTS -> URL directa del audio
+        #    - MPD -> archivo DASH local para mpv
+        try:
+            st = track.get_stream()
+            sm = st.get_stream_manifest()
+            url = None
+            if sm.is_encrypted:
+                last_error = "manifest cifrado"
+            elif sm.is_bts and sm.urls:
+                url = sm.urls[0]
+            elif sm.is_mpd:
+                url = _mpd_url(sm.manifest)
+            real_quality = getattr(st, "audio_quality", None) or q
+            meets = (
+                QUALITY_RANK.get(real_quality, 0) >= QUALITY_RANK.get(q, 0)
+                or q == chain[-1]
+            )
+            if url and meets:
+                is_flac = "flac" in str(sm.get_codecs() or "").lower()
                 return {
                     "url":         url,
-                    "codec":       "flac" if q in ("HI_RES_LOSSLESS", "LOSSLESS") else "aac",
+                    "codec":       "flac" if is_flac else "aac",
+                    "bit_depth":   st.bit_depth or (24 if q == "HI_RES_LOSSLESS" else 16),
+                    "sample_rate": st.sample_rate or (96000 if q == "HI_RES_LOSSLESS" else 44100),
+                    "mime_type":   "audio/flac" if is_flac else "audio/aac",
+                    "quality":     real_quality,
+                }
+            if url:
+                # playbackinfo sano pero por debajo del nivel pedido: probar
+                # el siguiente eslabón (no caer al endpoint legacy del tier).
+                continue
+        except Exception as e:
+            last_error = str(e)
+
+        # 2) Fallback legacy (urlpostpaywall): no entrega HiRes ni metadatos
+        #    reales -> se etiqueta con los valores del nivel pedido.
+        try:
+            url = track.get_url()
+            if url:
+                is_flac = q in ("HI_RES_LOSSLESS", "LOSSLESS")
+                return {
+                    "url":         url,
+                    "codec":       "flac" if is_flac else "aac",
                     "bit_depth":   24 if q == "HI_RES_LOSSLESS" else 16,
                     "sample_rate": 96000 if q == "HI_RES_LOSSLESS" else 44100,
-                    "mime_type":   "audio/flac" if q in ("HI_RES_LOSSLESS", "LOSSLESS") else "audio/aac",
+                    "mime_type":   "audio/flac" if is_flac else "audio/aac",
                     "quality":     q,
                 }
         except Exception as e:
             last_error = str(e)
-            continue
+
     raise Exception(f"No se pudo obtener stream en ninguna calidad: {last_error}")
 
 
@@ -263,7 +358,10 @@ def run_daemon():
     session = make_session()
     load_session(session)
     auth_in_progress = False
+    _cleanup_mpd()  # limpiar manifiesto stale de un crash previo
 
+    # shortcut: una petición a la vez; una llamada lenta (p. ej. stream con
+    # fallback de calidad) retrasa las demás. Hilos + lock de sesión si duele.
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -280,6 +378,7 @@ def run_daemon():
 
         if method == "shutdown":
             out({"id": req_id, "result": {"ok": True}})
+            _cleanup_mpd()
             break
 
         try:

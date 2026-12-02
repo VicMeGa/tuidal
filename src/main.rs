@@ -140,7 +140,18 @@ async fn run_app<B: ratatui::backend::Backend>(
                     && app.auto_advance
                 {
                     app.auto_advance = false;
-                    app.play_next_bg();
+                    match App::auto_advance_index(
+                        app.queue.len(),
+                        app.queue_index,
+                        app.repeat.clone(),
+                        app.shuffle,
+                    ) {
+                        Some(i) => {
+                            let track = app.queue[i].clone();
+                            app.stream_track_bg(track, i);
+                        }
+                        None => app.player.stop(),
+                    }
                 }
 
                 if event::poll(Duration::from_millis(0))? {
@@ -385,7 +396,11 @@ fn handle_normal(key: KeyCode, modifiers: KeyModifiers, app: &mut App) {
             }
         }
         KeyCode::Esc => {
-            if app.show_help {
+            if app.device_code.is_some() {
+                app.device_code = None;
+                app.user_code = None;
+                app.auth_url = None;
+            } else if app.show_help {
                 app.show_help = false;
             } else if app.active_tab == Tab::Library && app.library.viewing.is_some() {
                 app.library.viewing = None;

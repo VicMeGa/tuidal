@@ -233,6 +233,14 @@ struct DaemonInner {
     next_id: AtomicU64,
 }
 
+/// Falla todas las llamadas pendientes (usado cuando el daemon muere).
+async fn fail_all_pending(inner: &DaemonInner) {
+    let mut pending = inner.pending.lock().await;
+    for (_, tx) in pending.drain() {
+        let _ = tx.send(Err(anyhow!("Daemon Python finalizado")));
+    }
+}
+
 /// Cliente que mantiene un proceso Python persistente (--daemon).
 /// Se comunica via JSON-RPC sobre stdin/stdout.
 pub struct TidalDaemonClient {
@@ -255,12 +263,19 @@ impl TidalDaemonClient {
     }
 
     pub async fn spawn(script_path: &str, python_path: &str, quality: &str) -> Result<Arc<Self>> {
+        let stderr = dirs::cache_dir()
+            .map(|d| d.join("tuidal"))
+            .filter(|d| std::fs::create_dir_all(d).is_ok())
+            .and_then(|d| std::fs::File::create(d.join("daemon.log")).ok())
+            .map(std::process::Stdio::from)
+            .unwrap_or_else(std::process::Stdio::null);
+
         let mut child = tokio::process::Command::new(python_path)
             .arg(script_path)
             .arg("--daemon")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(stderr)
             .spawn()?;
 
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("No stdin"))?;
@@ -284,6 +299,11 @@ impl TidalDaemonClient {
         let mut reader = tokio::io::BufReader::new(stdout);
         let mut resp_line = String::new();
         reader.read_line(&mut resp_line).await?;
+        if resp_line.is_empty() {
+            return Err(anyhow!(
+                "El daemon Python murió al arrancar (¿está instalado tidalapi?)"
+            ));
+        }
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&resp_line) {
             if let Some(error) = val.get("error") {
                 let msg = error.as_str().unwrap_or("unknown");
@@ -298,7 +318,10 @@ impl TidalDaemonClient {
             loop {
                 line.clear();
                 match reader.read_line(&mut line).await {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        fail_all_pending(&inner_clone).await;
+                        break;
+                    }
                     Ok(_) => {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
                             if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
@@ -609,5 +632,31 @@ mod tests {
         assert_eq!(result.playlists.len(), 1);
         assert_eq!(result.playlists[0].uuid, "pl-uuid");
         assert_eq!(result.playlists[0].number_of_tracks, 25);
+    }
+
+    #[tokio::test]
+    async fn test_fail_all_pending_errors_waiters() {
+        let inner = DaemonInner {
+            pending: tokio::sync::Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        };
+        let (tx, rx) = oneshot::channel();
+        inner.pending.lock().await.insert(7, tx);
+
+        fail_all_pending(&inner).await;
+
+        let result = rx.await.expect("sender should have been used");
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_spawn_fails_when_daemon_exits_without_response() {
+        // Script que consume una línea de stdin y sale sin escribir respuesta:
+        // el spawn debe detectar el EOF y devolver error, no un cliente sano.
+        let path = std::env::temp_dir().join("tuidal-test-silent-daemon.sh");
+        std::fs::write(&path, "read _\nexit 0\n").unwrap();
+        let res = TidalDaemonClient::spawn(path.to_str().unwrap(), "sh", "LOSSLESS").await;
+        let _ = std::fs::remove_file(&path);
+        assert!(res.is_err());
     }
 }
