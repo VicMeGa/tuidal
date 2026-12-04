@@ -1,7 +1,10 @@
 use crate::i18n::Lang;
-use crate::player::{Player, TrackInfo};
+use crate::library::{LibraryFocus, LibrarySection, LibraryState};
+use crate::player::Player;
+use crate::settings::Settings;
+use crate::tasks;
 use crate::tidal::{
-    Album, Artist, CoverInfo, FavAlbum, Lyrics, Mix, Playlist, Quality, StreamInfo,
+    Album, Artist, CoverInfo, FavAlbum, Lyrics, Mix, Playlist, Quality, SearchResults, StreamInfo,
     TidalDaemonClient, Track,
 };
 use image::DynamicImage;
@@ -11,6 +14,13 @@ use serde::Deserialize as DeserializeAttr;
 use serde::Serialize;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
+
+pub use crate::app::search::{SearchFocus, SearchSection, SearchState};
+
+pub mod events;
+pub mod library_logic;
+pub mod queue;
+pub mod search;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputMode {
@@ -26,14 +36,9 @@ pub enum Tab {
     Library,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum CollectionView {
-    Tracks,
-    Albums,
-}
-
 pub enum AppEvent {
-    SearchDone(Result<Vec<Track>, String>),
+    SearchDone(Result<SearchResults, String>, u64),
+    SearchMoreDone(Result<SearchResults, String>, u64, SearchSection),
     StreamReady {
         track: Track,
         info: StreamInfo,
@@ -67,6 +72,7 @@ pub enum AppEvent {
     ApiCmd(ApiCommand),
     LyricsReady(Lyrics),
     LyricsError,
+    LoadError(String),
 }
 
 pub enum ApiCommand {
@@ -126,7 +132,7 @@ pub struct ApiStatus {
     pub repeat: RepeatMode,
     pub authenticated: bool,
     pub track_id: Option<u64>,
-    pub queue: Vec<Track>,
+    pub queue: Arc<Vec<Track>>,
     pub queue_index: Option<usize>,
 }
 
@@ -136,9 +142,8 @@ pub struct App {
     pub input_mode: InputMode,
     pub active_tab: Tab,
 
-    pub search_input: String,
-    pub search_results: Vec<Track>,
-    pub queue: Vec<Track>,
+    pub search: SearchState,
+    pub queue: Arc<Vec<Track>>,
 
     pub selected: usize,
     pub queue_index: Option<usize>,
@@ -148,6 +153,7 @@ pub struct App {
     pub loading: bool,
     pub auto_advance: bool,
     pub should_quit: bool,
+    pub show_help: bool,
 
     pub device_code: Option<String>,
     pub user_code: Option<String>,
@@ -162,13 +168,9 @@ pub struct App {
     pub last_img_area: Option<(u16, u16)>,
     pub current_track_id: Option<u64>,
     pub stream_generation: u64,
+    pub search_generation: u64,
 
-    pub playlists: Vec<Playlist>,
-    pub mixes: Vec<Mix>,
-    pub library_selected: usize,
-    pub fav_albums: Vec<FavAlbum>,
-    pub fav_album_selected: usize,
-    pub collection_view: CollectionView,
+    pub library: LibraryState,
 
     pub lang: Lang,
     pub quality: Quality,
@@ -176,6 +178,9 @@ pub struct App {
     pub repeat: RepeatMode,
 
     pub lyrics: Option<Lyrics>,
+
+    /// (generación del stream, segundos, pausado) — reanudar tras cambiar calidad.
+    pub pending_resume: Option<(u64, u64, bool)>,
 }
 
 impl App {
@@ -185,9 +190,8 @@ impl App {
             player: Player::new(),
             input_mode: InputMode::Normal,
             active_tab: Tab::Search,
-            search_input: String::new(),
-            search_results: Vec::new(),
-            queue: Vec::new(),
+            search: SearchState::new(),
+            queue: Arc::new(Vec::new()),
             selected: 0,
             queue_index: None,
             authenticated: false,
@@ -195,6 +199,7 @@ impl App {
             loading: false,
             auto_advance: false,
             should_quit: false,
+            show_help: false,
             device_code: None,
             user_code: None,
             auth_url: None,
@@ -206,18 +211,33 @@ impl App {
             last_img_area: None,
             current_track_id: None,
             stream_generation: 0,
-            playlists: Vec::new(),
-            mixes: Vec::new(),
-            library_selected: 0,
-            fav_albums: Vec::new(),
-            fav_album_selected: 0,
-            collection_view: CollectionView::Tracks,
+            search_generation: 0,
+            library: LibraryState::new(),
+
             lang: Lang::Es,
             quality: Quality::Lossless,
             shuffle: false,
             repeat: RepeatMode::All,
             lyrics: None,
+            pending_resume: None,
         }
+    }
+
+    pub fn switch_tab(&mut self, tab: Tab) {
+        if self.active_tab == tab {
+            return;
+        }
+
+        let entering_library = tab == Tab::Library;
+
+        self.active_tab = tab;
+
+        if entering_library {
+            self.library.active_section = LibrarySection::Playlists;
+            self.library.focus = LibraryFocus::Sidebar;
+            self.ensure_section_loaded();
+        }
+        self.selected = 0;
     }
 
     pub fn cycle_lang(&mut self) {
@@ -232,155 +252,38 @@ impl App {
 
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::SearchDone(Ok(results)) => {
-                self.status_msg = if results.is_empty() {
-                    self.lang.strings().status_no_results.to_string()
-                } else {
-                    self.lang.results_count(results.len())
-                };
-                self.search_results = results;
-                self.selected = 0;
-                self.active_tab = Tab::Search;
-                self.loading = false;
-            }
-            AppEvent::SearchDone(Err(e)) => {
-                self.status_msg = self.lang.search_error(&e);
-                self.loading = false;
+            AppEvent::SearchDone(res, r#gen) => self.handle_search_done(res, r#gen),
+            AppEvent::SearchMoreDone(res, r#gen, section) => {
+                self.handle_search_more_done(res, r#gen, section)
             }
             AppEvent::StreamReady {
                 track,
                 info,
                 queue_index,
                 generation,
-            } => {
-                if generation != self.stream_generation {
-                    return;
-                }
-                self.queue_index = Some(queue_index);
-                self.current_track_id = Some(track.id);
-                let ti = TrackInfo {
-                    title: track.title.clone(),
-                    artist: track.artist_names(),
-                    album: track.album.title.clone(),
-                    duration: track.duration,
-                    bit_depth: info.bit_depth,
-                    sample_rate: info.sample_rate,
-                    codec: info.codec.clone(),
-                };
-                self.status_msg = format!(
-                    "▶ {} — {} | {}/{} {}",
-                    track.artist_names(),
-                    track.title,
-                    info.bit_depth,
-                    info.sample_rate,
-                    info.codec.to_uppercase()
-                );
-                self.player.play(&info.url, ti);
-                self.loading = false;
-                self.auto_advance = true;
-                self.load_cover_bg(track.id);
-                self.load_lyrics_bg(track.id);
-            }
+            } => self.handle_stream_ready(track, info, queue_index, generation),
             AppEvent::StreamError { error, generation } => {
-                if generation != 0 && generation != self.stream_generation {
-                    return;
-                }
-                self.status_msg = self.lang.stream_error(&error);
-                self.loading = false;
-                if generation != 0 {
-                    if let Some(i) = self.queue_index {
-                        let next = i + 1;
-                        if next < self.queue.len() {
-                            let track = self.queue[next].clone();
-                            self.stream_track_bg(track, next);
-                        }
-                    }
-                }
+                self.handle_stream_error(error, generation)
             }
+            AppEvent::LoadError(e) => self.handle_load_error(e),
             AppEvent::AuthStarted {
                 url,
                 code,
                 device_code,
-            } => {
-                self.device_code = Some(device_code);
-                self.user_code = Some(code.clone());
-                self.auth_url = Some(url.clone());
-                let url_to_open = if url.starts_with("http://") || url.starts_with("https://") {
-                    url.clone()
-                } else {
-                    format!("https://{}", url)
-                };
-                if let Err(e) = open::that(&url_to_open) {
-                    self.status_msg = self.lang.browser_failed(&e.to_string(), &url);
-                } else {
-                    self.status_msg = self.lang.browser_opened(&code);
-                }
-                self.loading = false;
-            }
-            AppEvent::AuthDone => {
-                self.authenticated = true;
-                self.device_code = None;
-                self.user_code = None;
-                self.auth_url = None;
-                self.status_msg = self.lang.strings().status_auth_done.to_string();
-                self.loading = false;
-            }
-            AppEvent::AuthError(e) => {
-                self.status_msg = self.lang.auth_error(&e);
-                self.loading = false;
-            }
-            AppEvent::StatusMsg(msg) => {
-                self.status_msg = msg;
-            }
-            AppEvent::CoverReady { info, image } => {
-                self.cover_info = Some(info);
-                self.cover_image = Some(image);
-                self.cover_proto = None;
-                self.last_img_area = None;
-            }
-            AppEvent::CoverError => {
-                self.cover_image = None;
-                self.cover_proto = None;
-            }
-            AppEvent::LyricsReady(lyrics) => {
-                self.lyrics = Some(lyrics);
-            }
-            AppEvent::LyricsError => {
-                self.lyrics = None;
-            }
+            } => self.handle_auth_started(url, code, device_code),
+            AppEvent::AuthDone => self.handle_auth_done(),
+            AppEvent::AuthError(e) => self.handle_auth_error(e),
+            AppEvent::StatusMsg(msg) => self.handle_status_msg(msg),
+            AppEvent::CoverReady { info, image } => self.handle_cover_ready(info, image),
+            AppEvent::CoverError => self.handle_cover_error(),
+            AppEvent::LyricsReady(lyrics) => self.handle_lyrics_ready(lyrics),
+            AppEvent::LyricsError => self.handle_lyrics_error(),
             AppEvent::LibraryLoaded { playlists, mixes } => {
-                self.playlists = playlists;
-                self.mixes = mixes;
-                self.active_tab = Tab::Library;
-                self.loading = false;
-                self.status_msg = self
-                    .lang
-                    .library_loaded(self.playlists.len(), self.mixes.len());
+                self.handle_library_loaded(playlists, mixes)
             }
-            AppEvent::PlaylistTracksLoaded(tracks) => {
-                self.queue = tracks;
-                self.queue_index = None;
-                self.selected = 0;
-                self.active_tab = Tab::Queue;
-                self.loading = false;
-                self.status_msg = self.lang.tracks_loaded(self.queue.len());
-            }
-            AppEvent::FavTracksLoaded(tracks) => {
-                self.queue = tracks;
-                self.queue_index = None;
-                self.selected = 0;
-                self.active_tab = Tab::Queue;
-                self.loading = false;
-                self.status_msg = self.lang.fav_tracks_loaded(self.queue.len());
-            }
-            AppEvent::FavAlbumsLoaded(albums) => {
-                self.fav_albums = albums;
-                self.fav_album_selected = 0;
-                self.collection_view = CollectionView::Albums;
-                self.active_tab = Tab::Library;
-                self.loading = false;
-                self.status_msg = self.lang.fav_albums_loaded(self.fav_albums.len());
-            }
+            AppEvent::PlaylistTracksLoaded(tracks) => self.handle_playlist_tracks_loaded(tracks),
+            AppEvent::FavTracksLoaded(tracks) => self.handle_fav_tracks_loaded(tracks),
+            AppEvent::FavAlbumsLoaded(albums) => self.handle_fav_albums_loaded(albums),
             AppEvent::ApiCmd(cmd) => match cmd {
                 ApiCommand::PlayPause => {
                     self.player.toggle_pause();
@@ -456,7 +359,7 @@ impl App {
                         explicit: None,
                     };
                     if !self.queue.iter().any(|t| t.id == track.id) {
-                        self.queue.push(track.clone());
+                        Arc::make_mut(&mut self.queue).push(track.clone());
                     }
                     let qi = self
                         .queue
@@ -476,352 +379,170 @@ impl App {
             self.status_msg = self.lang.strings().status_login_required.to_string();
             return;
         }
-        if self.search_input.is_empty() {
+        if self.search.input.is_empty() {
             return;
         }
+        let query = self.search.input.clone();
+        self.search.record_history(&query);
+        self.search.loaded = [0; 4];
+        self.search.exhausted = [false; 4];
+        self.search_generation += 1;
+        let generation = self.search_generation;
         self.loading = true;
-        self.status_msg = self.lang.searching(&self.search_input);
-        let tx = self.tx();
-        let query = self.search_input.clone();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            let result = tidal.search(&query, 20).await.map_err(|e| e.to_string());
-            let _ = tx.send(AppEvent::SearchDone(result));
-        });
+        self.status_msg = self.lang.searching(&self.search.input);
+        tasks::search(
+            self.tidal.clone(),
+            self.tx(),
+            self.search.input.clone(),
+            10,
+            0,
+            generation,
+            None,
+        );
     }
 
-    pub fn add_selected_to_queue(&mut self) {
+    /// Fetches the next page for the active search section and appends it.
+    /// Only valid when browsing search content (not the sidebar/drill-down).
+    pub fn load_more_bg(&mut self) {
         if !self.authenticated {
             self.status_msg = self.lang.strings().status_login_required_short.to_string();
             return;
         }
-        let track = match self.active_tab {
-            Tab::Search => self.search_results.get(self.selected).cloned(),
-            Tab::Queue => self.queue.get(self.selected).cloned(),
-            Tab::Now | Tab::Library => return,
-        };
-        let Some(track) = track else { return };
-        if self.queue.iter().any(|t| t.id == track.id) {
-            self.status_msg = self.lang.strings().status_added_to_queue.to_string();
+        if self.active_tab != Tab::Search
+            || self.search.viewing.is_some()
+            || self.search.focus != SearchFocus::Content
+        {
             return;
         }
-        self.queue.push(track);
-        self.status_msg = self.lang.strings().status_added_to_queue.to_string();
-    }
-
-    pub fn play_selected_bg(&mut self) {
-        if !self.authenticated {
-            self.status_msg = self.lang.strings().status_login_required_short.to_string();
+        if self.search.input.is_empty() {
             return;
         }
-        let track = match self.active_tab {
-            Tab::Search => self.search_results.get(self.selected).cloned(),
-            Tab::Queue => self.queue.get(self.selected).cloned(),
-            Tab::Now => return,
-            Tab::Library => return,
-        };
-        let Some(track) = track else { return };
-        let queue_index = if self.active_tab == Tab::Search {
-            if !self.queue.iter().any(|t| t.id == track.id) {
-                self.queue.push(track.clone());
-            }
-            self.queue
-                .iter()
-                .position(|t| t.id == track.id)
-                .unwrap_or(0)
-        } else {
-            self.selected
-        };
-        self.stream_track_bg(track, queue_index);
-    }
-
-    pub fn play_next_bg(&mut self) {
-        if self.queue.is_empty() {
+        let section = self.search.active_section;
+        let idx = section as usize;
+        if self.search.exhausted[idx] {
+            self.status_msg = self.lang.strings().search_no_more_results.to_string();
             return;
         }
-        let next = if self.repeat == RepeatMode::One {
-            self.queue_index.unwrap_or(0)
-        } else if self.shuffle {
-            self.random_queue_index()
-        } else {
-            match self.queue_index {
-                Some(i) if i + 1 < self.queue.len() => i + 1,
-                _ => match self.repeat {
-                    RepeatMode::Off => return,
-                    _ => 0,
-                },
-            }
-        };
-        let track = self.queue[next].clone();
-        self.stream_track_bg(track, next);
-    }
-
-    fn random_queue_index(&self) -> usize {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos() as usize;
-        let seed = nanos ^ (self.player.elapsed.as_nanos() as usize);
-        if self.queue.len() <= 1 {
-            return 0;
-        }
-        let candidate = seed % self.queue.len();
-        if Some(candidate) == self.queue_index {
-            (candidate + 1) % self.queue.len()
-        } else {
-            candidate
-        }
-    }
-
-    pub fn play_prev_bg(&mut self) {
-        if self.queue.is_empty() {
+        let offset = self.search.loaded[idx];
+        if offset >= 300 {
+            self.search.exhausted[idx] = true;
+            self.status_msg = self.lang.strings().search_no_more_results.to_string();
             return;
         }
-        let prev = match self.queue_index {
-            Some(i) if i > 0 => i - 1,
-            _ => self.queue.len().saturating_sub(1),
-        };
-        let track = self.queue[prev].clone();
-        self.stream_track_bg(track, prev);
-    }
-
-    fn stream_track_bg(&mut self, track: Track, queue_index: usize) {
-        self.auto_advance = false;
-        self.stream_generation += 1;
-        let generation = self.stream_generation;
-        self.queue_index = Some(queue_index);
+        let query = self.search.input.clone();
+        self.search_generation += 1;
+        let generation = self.search_generation;
         self.loading = true;
-        self.status_msg = self.lang.loading_stream(&track.title);
-        self.cover_image = None;
-        self.cover_info = None;
-        self.cover_proto = None;
-        self.lyrics = None;
-        self.player.stop();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        let quality = self.quality.as_api_str().to_string();
-        tokio::spawn(async move {
-            match tidal.get_stream_info(track.id, &quality).await {
-                Ok(info) => {
-                    let _ = tx.send(AppEvent::StreamReady {
-                        track,
-                        info,
-                        queue_index,
-                        generation,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation,
-                    });
-                }
-            }
-        });
+        self.status_msg = self.lang.searching_more(&query);
+        tasks::search(
+            self.tidal.clone(),
+            self.tx(),
+            query,
+            10,
+            offset,
+            generation,
+            Some(section),
+        );
     }
 
     fn load_lyrics_bg(&mut self, track_id: u64) {
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_lyrics(track_id).await {
-                Ok(l) => {
-                    let _ = tx.send(AppEvent::LyricsReady(l));
-                }
-                Err(_) => {
-                    let _ = tx.send(AppEvent::LyricsError);
-                }
-            }
-        });
+        tasks::lyrics(self.tidal.clone(), self.tx(), track_id);
     }
 
     fn load_cover_bg(&mut self, track_id: u64) {
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            let cover_info = match tidal.get_cover(track_id).await {
-                Ok(c) => c,
-                Err(_) => {
-                    let _ = tx.send(AppEvent::CoverError);
-                    return;
-                }
-            };
-            let image_bytes = match reqwest::get(&cover_info.url).await {
-                Ok(r) => match r.bytes().await {
-                    Ok(b) => b,
-                    Err(_) => {
-                        let _ = tx.send(AppEvent::CoverError);
-                        return;
-                    }
-                },
-                Err(_) => {
-                    let _ = tx.send(AppEvent::CoverError);
-                    return;
-                }
-            };
-            match image::load_from_memory(&image_bytes) {
-                Ok(img) => {
-                    let _ = tx.send(AppEvent::CoverReady {
-                        info: cover_info,
-                        image: img,
-                    });
-                }
-                Err(_) => {
-                    let _ = tx.send(AppEvent::CoverError);
-                }
-            }
-        });
+        if self.picker.is_none() {
+            return;
+        }
+        tasks::cover(self.tidal.clone(), self.tx(), track_id);
     }
 
     pub fn start_login_bg(&mut self) {
         self.loading = true;
         self.status_msg = self.lang.strings().status_starting_login.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.start_device_auth().await {
-                Ok((device_code, user_code, url)) => {
-                    let _ = tx.send(AppEvent::AuthStarted {
-                        url,
-                        code: user_code,
-                        device_code,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::AuthError(e.to_string()));
-                }
-            }
-        });
+        tasks::start_auth(self.tidal.clone(), self.tx());
     }
 
     pub fn poll_auth_bg(&mut self) {
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.poll_device_token().await {
-                Ok(true) => {
-                    let _ = tx.send(AppEvent::AuthDone);
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StatusMsg(format!("Error poll: {e}")));
-                }
-            }
-        });
-    }
-
-    pub fn load_library_bg(&mut self) {
-        if !self.authenticated {
-            return;
-        }
-        self.loading = true;
-        self.status_msg = self.lang.strings().status_loading_lib.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            let playlists = tidal.get_user_playlists().await.unwrap_or_default();
-            let mixes = tidal.get_user_mixes().await.unwrap_or_default();
-            let _ = tx.send(AppEvent::LibraryLoaded { playlists, mixes });
-        });
-    }
-
-    pub fn load_playlist_tracks_bg(&mut self, uuid: String) {
-        self.loading = true;
-        self.status_msg = self.lang.strings().status_loading_playlist.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_playlist_tracks(&uuid).await {
-                Ok(tracks) => {
-                    let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation: 0,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn load_mix_tracks_bg(&mut self, mix_id: String) {
-        self.loading = true;
-        self.status_msg = self.lang.strings().status_loading_mix.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_mix_tracks(&mix_id).await {
-                Ok(tracks) => {
-                    let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation: 0,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn library_select_enter(&mut self) {
-        if self.collection_view == CollectionView::Albums {
-            if let Some(album) = self.fav_albums.get(self.fav_album_selected) {
-                let id = album.id;
-                let title = album.title.clone();
-                self.load_album_tracks_bg(id, title);
-            }
-            return;
-        }
-        let total_playlists = self.playlists.len();
-        if self.library_selected < total_playlists {
-            let uuid = self.playlists[self.library_selected].uuid.clone();
-            self.load_playlist_tracks_bg(uuid);
-        } else {
-            let mix_idx = self.library_selected - total_playlists;
-            if let Some(mix) = self.mixes.get(mix_idx) {
-                let mix_id = mix.id.clone();
-                self.load_mix_tracks_bg(mix_id);
-            }
-        }
+        tasks::poll_auth(self.tidal.clone(), self.tx());
     }
 
     pub fn set_quality(&mut self, q: Quality) {
         self.quality = q;
         self.status_msg = self.lang.quality_changed(q.label());
-        let tidal = self.tidal.clone();
-        let label = q.as_api_str().to_string();
-        tokio::spawn(async move {
-            let _ = tidal.set_quality(&label).await;
-        });
+        tasks::set_quality(self.tidal.clone(), q.as_api_str().to_string());
         self.save_settings();
+
+        // Aplicar la nueva calidad al track en curso, reanudando posición/pausa.
+        let is_active = matches!(
+            self.player.state,
+            crate::player::PlayerState::Playing | crate::player::PlayerState::Paused
+        );
+        let target = Self::quality_restream_target(
+            is_active,
+            self.current_track_id.is_some(),
+            self.queue_index,
+        );
+        let secs = self.player.elapsed.as_secs();
+        let paused = self.player.state == crate::player::PlayerState::Paused;
+        if let Some(i) = target {
+            if let Some(track) = self.queue.get(i).cloned() {
+                self.stream_track_bg(track, i);
+                self.pending_resume = Some((self.stream_generation, secs, paused));
+            }
+        }
     }
 
     pub fn next_tab(&mut self) {
+        let entering_library = self.active_tab == Tab::Now;
         self.active_tab = match self.active_tab {
             Tab::Search => Tab::Queue,
             Tab::Queue => Tab::Now,
             Tab::Now => Tab::Library,
             Tab::Library => {
-                self.collection_view = CollectionView::Tracks;
+                self.library.active_section = LibrarySection::Playlists;
+                self.library.focus = LibraryFocus::Sidebar;
                 Tab::Search
             }
         };
+        if entering_library {
+            self.ensure_section_loaded();
+        }
         self.selected = 0;
     }
 
     pub fn current_list_len(&self) -> usize {
         match self.active_tab {
-            Tab::Search => self.search_results.len(),
+            Tab::Search => {
+                if self.search.viewing.is_some() {
+                    self.search.viewing.as_ref().map_or(0, |v| v.tracks.len())
+                } else {
+                    self.search.current_len()
+                }
+            }
             Tab::Queue => self.queue.len(),
             Tab::Now => 0,
-            Tab::Library => self.playlists.len() + self.mixes.len(),
+            Tab::Library => self.section_len(self.library.active_section),
         }
     }
 
     pub fn next_track(&mut self) {
+        if self.active_tab == Tab::Search {
+            if let Some(ref mut v) = self.search.viewing {
+                let max = v.tracks.len();
+                if max > 0 {
+                    v.cursor = (v.cursor + 1) % max;
+                }
+            } else if self.search.focus == SearchFocus::Sidebar {
+                self.search.active_section = self.search.active_section.next();
+            } else {
+                let section = self.search.active_section as usize;
+                let max = self.search.current_len();
+                if max > 0 {
+                    self.search.cursor[section] = (self.search.cursor[section] + 1) % max;
+                }
+            }
+            return;
+        }
         let len = self.current_list_len();
         if len > 0 {
             self.selected = (self.selected + 1) % len;
@@ -829,6 +550,27 @@ impl App {
     }
 
     pub fn prev_track(&mut self) {
+        if self.active_tab == Tab::Search {
+            if let Some(ref mut v) = self.search.viewing {
+                let max = v.tracks.len();
+                if max > 0 {
+                    v.cursor = if v.cursor == 0 { max - 1 } else { v.cursor - 1 };
+                }
+            } else if self.search.focus == SearchFocus::Sidebar {
+                self.search.active_section = self.search.active_section.prev();
+            } else {
+                let section = self.search.active_section as usize;
+                let max = self.search.current_len();
+                if max > 0 {
+                    self.search.cursor[section] = if self.search.cursor[section] == 0 {
+                        max - 1
+                    } else {
+                        self.search.cursor[section] - 1
+                    };
+                }
+            }
+            return;
+        }
         let len = self.current_list_len();
         if len > 0 {
             self.selected = if self.selected == 0 {
@@ -837,52 +579,6 @@ impl App {
                 self.selected - 1
             };
         }
-    }
-
-    pub fn load_fav_tracks_bg(&mut self) {
-        if !self.authenticated {
-            return;
-        }
-        self.loading = true;
-        self.status_msg = self.lang.strings().status_loading_fav_tracks.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_favorite_tracks().await {
-                Ok(t) => {
-                    let _ = tx.send(AppEvent::FavTracksLoaded(t));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation: 0,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn load_fav_albums_bg(&mut self) {
-        if !self.authenticated {
-            return;
-        }
-        self.loading = true;
-        self.status_msg = self.lang.strings().status_loading_fav_albums.to_string();
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_favorite_albums().await {
-                Ok(a) => {
-                    let _ = tx.send(AppEvent::FavAlbumsLoaded(a));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation: 0,
-                    });
-                }
-            }
-        });
     }
 
     pub fn api_status_snapshot(&self) -> ApiStatus {
@@ -930,49 +626,20 @@ impl App {
         }
     }
 
-    pub fn load_album_tracks_bg(&mut self, album_id: u64, album_title: String) {
-        self.loading = true;
-        self.status_msg = self.lang.loading_album(&album_title);
-        let tx = self.tx();
-        let tidal = self.tidal.clone();
-        tokio::spawn(async move {
-            match tidal.get_album_tracks(album_id).await {
-                Ok(tracks) => {
-                    let _ = tx.send(AppEvent::PlaylistTracksLoaded(tracks));
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StreamError {
-                        error: e.to_string(),
-                        generation: 0,
-                    });
-                }
-            }
-        });
-    }
-
     fn save_settings(&self) {
         let settings = Settings {
             lang: self.lang,
             quality: self.quality,
             volume: self.player.volume,
         };
-        let path = settings_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&settings) {
-            let _ = std::fs::write(&path, json);
-        }
+        settings.save();
     }
 
     pub fn load_settings(&mut self) {
-        let path = settings_path();
-        if let Ok(json) = std::fs::read_to_string(&path) {
-            if let Ok(settings) = serde_json::from_str::<Settings>(&json) {
-                self.lang = settings.lang;
-                self.quality = settings.quality;
-                self.player.volume = settings.volume.min(100);
-            }
+        if let Some(settings) = Settings::load() {
+            self.lang = settings.lang;
+            self.quality = settings.quality;
+            self.player.volume = settings.volume.min(100);
         }
     }
 
@@ -990,18 +657,467 @@ impl App {
         self.player.set_volume(v);
         self.save_settings();
     }
+
+    pub fn clear_search(&mut self) {
+        if self.active_tab != Tab::Search {
+            return;
+        }
+        self.search = SearchState::new();
+        self.input_mode = InputMode::Normal;
+        self.status_msg = self.lang.strings().status_search_cleared.to_string();
+    }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Settings {
-    lang: Lang,
-    quality: Quality,
-    volume: u8,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn settings_path() -> std::path::PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("tuidal")
-        .join("settings.json")
+    fn make_track(id: u64, title: &str) -> Track {
+        Track {
+            id,
+            title: title.to_string(),
+            duration: 200,
+            track_number: None,
+            artists: vec![],
+            album: Album {
+                id: 0,
+                title: String::new(),
+            },
+            audio_quality: None,
+            explicit: None,
+        }
+    }
+
+    #[test]
+    fn test_remove_queue_index_after_current() {
+        let mut queue: Arc<Vec<Track>> = Arc::new(vec![
+            make_track(1, "A"),
+            make_track(2, "B"),
+            make_track(3, "C"),
+        ]);
+        let mut queue_index = Some(1);
+        let removed = App::remove_queue_index(&mut queue, &mut queue_index, 2);
+        assert_eq!(removed.unwrap().id, 3);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue_index, Some(1));
+    }
+
+    #[test]
+    fn test_remove_queue_index_before_current() {
+        let mut queue: Arc<Vec<Track>> = Arc::new(vec![
+            make_track(1, "A"),
+            make_track(2, "B"),
+            make_track(3, "C"),
+        ]);
+        let mut queue_index = Some(2);
+        let removed = App::remove_queue_index(&mut queue, &mut queue_index, 0);
+        assert_eq!(removed.unwrap().id, 1);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue_index, Some(1));
+    }
+
+    #[test]
+    fn test_remove_queue_index_current_is_first() {
+        let mut queue: Arc<Vec<Track>> = Arc::new(vec![make_track(1, "A"), make_track(2, "B")]);
+        let mut queue_index = Some(0);
+        let removed = App::remove_queue_index(&mut queue, &mut queue_index, 0);
+        assert_eq!(removed.unwrap().id, 1);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue_index, Some(0));
+    }
+
+    #[test]
+    fn test_remove_queue_index_out_of_bounds() {
+        let mut queue: Arc<Vec<Track>> = Arc::new(vec![make_track(1, "A")]);
+        let mut queue_index = Some(0);
+        let removed = App::remove_queue_index(&mut queue, &mut queue_index, 5);
+        assert!(removed.is_none());
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue_index, Some(0));
+    }
+
+    #[test]
+    fn test_remove_queue_index_empty_queue() {
+        let mut queue: Arc<Vec<Track>> = Arc::new(vec![]);
+        let mut queue_index = None;
+        let removed = App::remove_queue_index(&mut queue, &mut queue_index, 0);
+        assert!(removed.is_none());
+    }
+
+    #[test]
+    fn test_search_history_caps_at_10() {
+        let mut state = SearchState::new();
+        for i in 0..12 {
+            state.record_history(&format!("query{i}"));
+        }
+        assert_eq!(state.history.len(), 10);
+        assert_eq!(state.history[0], "query11");
+        assert_eq!(state.history[9], "query2");
+        assert!(!state.history.iter().any(|h| h == "query0"));
+        assert!(!state.history.iter().any(|h| h == "query1"));
+    }
+
+    #[test]
+    fn test_search_history_moves_duplicate_to_front() {
+        let mut state = SearchState::new();
+        for i in 0..5 {
+            state.record_history(&format!("query{i}"));
+        }
+        // history: q4, q3, q2, q1, q0 — repeating q2 moves it to front
+        state.record_history("query2");
+        assert_eq!(state.history.len(), 5);
+        assert_eq!(state.history[0], "query2");
+        assert_eq!(state.history[1], "query4");
+        assert_eq!(state.history[2], "query3");
+        assert_eq!(state.history[3], "query1");
+        assert_eq!(state.history[4], "query0");
+    }
+
+    #[test]
+    fn test_search_history_navigation_up_down() {
+        let mut state = SearchState::new();
+        for i in 0..3 {
+            state.record_history(&format!("query{i}"));
+        }
+        // history: q2, q1, q0
+        state.input = "draft text".to_string();
+        assert_eq!(state.history_cursor, None);
+
+        // ↑ once → most recent
+        state.history_up();
+        assert_eq!(state.history_cursor, Some(0));
+        assert_eq!(state.input, "query2");
+        assert_eq!(state.draft, "draft text");
+
+        // ↑ again → older
+        state.history_up();
+        assert_eq!(state.history_cursor, Some(1));
+        assert_eq!(state.input, "query1");
+
+        // ↑ again → oldest
+        state.history_up();
+        assert_eq!(state.history_cursor, Some(2));
+        assert_eq!(state.input, "query0");
+
+        // ↑ at oldest → no change
+        state.history_up();
+        assert_eq!(state.history_cursor, Some(2));
+        assert_eq!(state.input, "query0");
+
+        // ↓ back one
+        state.history_down();
+        assert_eq!(state.history_cursor, Some(1));
+        assert_eq!(state.input, "query1");
+
+        // ↓ back to most recent
+        state.history_down();
+        assert_eq!(state.history_cursor, Some(0));
+        assert_eq!(state.input, "query2");
+
+        // ↓ at 0 → restore draft and exit navigation
+        state.history_down();
+        assert_eq!(state.history_cursor, None);
+        assert_eq!(state.input, "draft text");
+    }
+
+    #[test]
+    fn test_search_generation_discards_stale() {
+        let mut app = make_app_for_test();
+        app.search_generation = 5;
+
+        // Stale result (generation 3 < 5) should be silently ignored
+        let stale = SearchResults {
+            tracks: vec![make_track(99, "Stale")],
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchDone(Ok(stale), 3));
+        assert_eq!(app.search.results.tracks.len(), 0);
+        assert_eq!(app.search.results.albums.len(), 0);
+
+        // Current generation result (5) should update state
+        let current = SearchResults {
+            tracks: vec![make_track(1, "Current")],
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchDone(Ok(current), 5));
+        assert_eq!(app.search.results.tracks.len(), 1);
+        assert_eq!(app.search.results.tracks[0].title, "Current");
+
+        // Stale error should also be ignored
+        app.handle_event(AppEvent::SearchDone(Err("stale error".into()), 4));
+        // Status message should still reflect the last successful search
+        assert_eq!(app.status_msg, "1 resultados");
+    }
+
+    fn make_app_for_test() -> App {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let python = std::env::var("TUIDAL_PYTHON_PATH").unwrap_or_else(|_| "python3".to_string());
+        let tidal = rt.block_on(async {
+            crate::tidal::TidalDaemonClient::spawn("tidal.py", &python, "LOSSLESS")
+                .await
+                .expect("tidal.py must exist for this test")
+        });
+        App::new(tidal)
+    }
+
+    #[test]
+    fn test_search_persists_across_tab_switch() {
+        let mut app = make_app_for_test();
+        app.search.input = "radiohead".to_string();
+        app.search.results = SearchResults {
+            tracks: vec![make_track(1, "Karma Police")],
+            ..SearchResults::default()
+        };
+        app.search.active_section = SearchSection::Albums;
+        app.search.cursor = [3, 7, 0, 0];
+        app.search.focus = SearchFocus::Content;
+
+        // Cycle through all tabs and back to Search
+        app.next_tab(); // Queue
+        app.next_tab(); // Now
+        app.next_tab(); // Library
+        app.next_tab(); // back to Search
+
+        assert_eq!(app.search.input, "radiohead");
+        assert_eq!(app.search.results.tracks.len(), 1);
+        assert_eq!(app.search.results.tracks[0].title, "Karma Police");
+        assert_eq!(app.search.active_section, SearchSection::Albums);
+        assert_eq!(app.search.cursor, [3, 7, 0, 0]);
+        assert_eq!(app.search.focus, SearchFocus::Content);
+    }
+
+    #[test]
+    fn test_clear_search_resets_state() {
+        let mut app = make_app_for_test();
+        app.active_tab = Tab::Search;
+        app.search.input = "radiohead".to_string();
+        app.search.results = SearchResults {
+            tracks: vec![make_track(1, "Karma Police")],
+            ..SearchResults::default()
+        };
+        app.search.cursor = [3, 2, 1, 0];
+        app.search.focus = SearchFocus::Content;
+        app.search.active_section = SearchSection::Artists;
+
+        app.clear_search();
+
+        assert!(app.search.input.is_empty());
+        assert_eq!(app.search.results.tracks.len(), 0);
+        assert_eq!(app.search.results.albums.len(), 0);
+        assert_eq!(app.search.results.artists.len(), 0);
+        assert_eq!(app.search.results.playlists.len(), 0);
+        assert_eq!(app.search.cursor, [0; 4]);
+        assert_eq!(app.search.focus, SearchFocus::Sidebar);
+        assert_eq!(app.search.active_section, SearchSection::Tracks);
+        assert!(app.search.viewing.is_none());
+        assert_eq!(app.status_msg, "Búsqueda limpiada");
+    }
+
+    #[test]
+    fn test_search_more_appends_and_dedups() {
+        let mut app = make_app_for_test();
+        app.search_generation = 5;
+        app.search.active_section = SearchSection::Tracks;
+        app.search.loaded = [10, 0, 0, 0];
+        app.search.results = SearchResults {
+            tracks: vec![make_track(1, "A"), make_track(2, "B")],
+            ..SearchResults::default()
+        };
+        // full page: duplicate "B" + 9 new tracks (ids 3..=11)
+        let mut page2 = vec![make_track(2, "B")];
+        for id in 3..=11 {
+            page2.push(make_track(id, &format!("T{id}")));
+        }
+        let page2 = SearchResults {
+            tracks: page2,
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchMoreDone(
+            Ok(page2),
+            5,
+            SearchSection::Tracks,
+        ));
+
+        assert_eq!(app.search.results.tracks.len(), 11);
+        assert_eq!(app.search.results.tracks[2].title, "T3");
+        // duplicate "B" not appended → only 9 new items on top of the 10 already loaded
+        assert_eq!(app.search.loaded[0], 19);
+        assert!(!app.search.exhausted[0]);
+    }
+
+    #[test]
+    fn test_search_more_marks_exhausted_on_short_page() {
+        let mut app = make_app_for_test();
+        app.search_generation = 5;
+        app.search.loaded = [10, 0, 0, 0];
+        let page = SearchResults {
+            tracks: vec![make_track(3, "C"), make_track(4, "D"), make_track(5, "E")],
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchMoreDone(Ok(page), 5, SearchSection::Tracks));
+
+        assert_eq!(app.search.results.tracks.len(), 3);
+        assert_eq!(app.search.loaded[0], 13);
+        assert!(app.search.exhausted[0]);
+    }
+
+    #[test]
+    fn test_search_more_stale_discarded() {
+        let mut app = make_app_for_test();
+        app.search_generation = 5;
+        app.search.results = SearchResults {
+            tracks: vec![make_track(1, "A")],
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchMoreDone(
+            Ok(SearchResults {
+                tracks: vec![make_track(9, "Stale")],
+                ..SearchResults::default()
+            }),
+            3,
+            SearchSection::Tracks,
+        ));
+        assert_eq!(app.search.results.tracks.len(), 1);
+        assert_eq!(app.search.results.tracks[0].title, "A");
+        assert_eq!(app.search.loaded[0], 0);
+    }
+
+    #[test]
+    fn test_search_done_sets_loaded_and_exhausted() {
+        let mut app = make_app_for_test();
+        app.search_generation = 1;
+        let results = SearchResults {
+            tracks: vec![make_track(1, "A"), make_track(2, "B")],
+            artists: vec![Artist {
+                id: 1,
+                name: "X".to_string(),
+            }],
+            ..SearchResults::default()
+        };
+        app.handle_event(AppEvent::SearchDone(Ok(results), 1));
+
+        assert_eq!(app.search.loaded, [2, 0, 1, 0]);
+        // every section returned fewer than a full page → all exhausted
+        assert_eq!(app.search.exhausted, [true, true, true, true]);
+    }
+
+    #[test]
+    fn test_load_more_bg_guards() {
+        let mut app = make_app_for_test();
+
+        // not authenticated → status message, no request
+        app.load_more_bg();
+        assert_eq!(
+            app.status_msg,
+            app.lang.strings().status_login_required_short.to_string()
+        );
+        assert_eq!(app.search_generation, 0);
+
+        app.authenticated = true;
+        app.search.input = "radiohead".to_string();
+
+        // sidebar focus → no-op
+        app.search.focus = SearchFocus::Sidebar;
+        app.status_msg.clear();
+        app.load_more_bg();
+        assert_eq!(app.status_msg, "");
+        assert_eq!(app.search_generation, 0);
+
+        // content focus but empty input → no-op
+        app.search.focus = SearchFocus::Content;
+        app.search.input.clear();
+        app.status_msg.clear();
+        app.load_more_bg();
+        assert_eq!(app.status_msg, "");
+        assert_eq!(app.search_generation, 0);
+
+        // exhausted section → status message, no request
+        app.search.input = "radiohead".to_string();
+        app.search.loaded[0] = 10;
+        app.search.exhausted[0] = true;
+        app.load_more_bg();
+        assert_eq!(
+            app.status_msg,
+            app.lang.strings().search_no_more_results.to_string()
+        );
+        assert_eq!(app.search_generation, 0);
+    }
+
+    #[test]
+    fn test_clear_search_ignored_on_other_tab() {
+        let mut app = make_app_for_test();
+        app.active_tab = Tab::Queue;
+        app.search.input = "radiohead".to_string();
+        app.search.results = SearchResults {
+            tracks: vec![make_track(1, "Karma Police")],
+            ..SearchResults::default()
+        };
+        app.search.cursor = [3, 2, 1, 0];
+        app.search.focus = SearchFocus::Content;
+        app.search.active_section = SearchSection::Artists;
+
+        app.clear_search();
+
+        assert_eq!(app.search.input, "radiohead");
+        assert_eq!(app.search.results.tracks.len(), 1);
+        assert_eq!(app.search.cursor, [3, 2, 1, 0]);
+        assert_eq!(app.search.focus, SearchFocus::Content);
+        assert_eq!(app.search.active_section, SearchSection::Artists);
+        assert_ne!(app.status_msg, "Búsqueda limpiada");
+    }
+
+    #[test]
+    fn test_next_index_wraps_without_shuffle() {
+        assert_eq!(App::next_index(3, Some(0), false), 1);
+        assert_eq!(App::next_index(3, Some(2), false), 0);
+        assert_eq!(App::next_index(0, None, false), 0);
+    }
+
+    #[test]
+    fn test_next_index_shuffle_never_repeats_current() {
+        for _ in 0..50 {
+            assert_eq!(App::next_index(2, Some(1), true), 0);
+        }
+        for _ in 0..50 {
+            let i = App::next_index(5, Some(3), true);
+            assert_ne!(i, 3);
+            assert!(i < 5);
+        }
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_one_repeats_current() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(1), RepeatMode::One, false),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_off_stops_at_end() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(2), RepeatMode::Off, false),
+            None
+        );
+        assert_eq!(
+            App::auto_advance_index(3, Some(0), RepeatMode::Off, false),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_auto_advance_repeat_all_wraps() {
+        assert_eq!(
+            App::auto_advance_index(3, Some(2), RepeatMode::All, false),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn test_quality_restream_target() {
+        assert_eq!(App::quality_restream_target(true, true, Some(3)), Some(3));
+        assert_eq!(App::quality_restream_target(false, true, Some(3)), None);
+        assert_eq!(App::quality_restream_target(true, false, Some(3)), None);
+        assert_eq!(App::quality_restream_target(true, true, None), None);
+    }
 }

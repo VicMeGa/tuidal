@@ -1,1 +1,7 @@
 /target
+arquitectura.md
+/__pycache__
+
+/.codegraph
+AGENTS.md
+opencode.jsonc

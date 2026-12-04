@@ -16,6 +16,16 @@ pub struct Strings {
     // Search
     pub search_placeholder: &'static str,
     pub search_results_title: &'static str,
+    pub search_sidebar_tracks: &'static str,
+    pub search_sidebar_albums: &'static str,
+    pub search_sidebar_artists: &'static str,
+    pub search_sidebar_playlists: &'static str,
+    pub search_no_tracks: &'static str,
+    pub search_no_albums: &'static str,
+    pub search_no_artists: &'static str,
+    pub search_no_playlists: &'static str,
+    pub search_load_more_hint: &'static str,
+    pub search_no_more_results: &'static str,
     // Queue
     pub queue_title: &'static str,
     // Now playing
@@ -48,13 +58,17 @@ pub struct Strings {
     pub hint_fav_albums: &'static str,
     pub hint_lang: &'static str,
     pub hint_add_queue: &'static str,
+    pub hint_remove_queue: &'static str,
+    pub hint_search_clear: &'static str,
+    // Library sidebar sections
+    pub lib_playlists: &'static str,
+    pub lib_mixes: &'static str,
+    pub lib_fav_tracks: &'static str,
+    pub lib_fav_albums: &'static str,
     // Library
-    pub library_loading: &'static str,
-    pub library_hint: &'static str,
     pub library_title: &'static str,
-    pub col_name: &'static str,
-    pub col_info: &'static str,
-    pub col_type: &'static str,
+    // Fav tracks
+    pub fav_tracks_empty: &'static str,
     // Fav albums
     pub fav_albums_empty: &'static str,
     pub fav_albums_title: &'static str,
@@ -80,6 +94,8 @@ pub struct Strings {
     pub status_session_active: &'static str,
     pub status_press_l: &'static str,
     pub status_added_to_queue: &'static str,
+    pub status_already_in_queue: &'static str,
+    pub status_search_cleared: &'static str,
 }
 
 static ES: Strings = Strings {
@@ -89,6 +105,16 @@ static ES: Strings = Strings {
     tab_library: "Biblioteca",
     search_placeholder: "Presiona / para buscar...",
     search_results_title: "Resultados",
+    search_sidebar_tracks: "Canciones",
+    search_sidebar_albums: "Álbumes",
+    search_sidebar_artists: "Artistas",
+    search_sidebar_playlists: "Listas",
+    search_no_tracks: "  Sin canciones",
+    search_no_albums: "  Sin álbumes",
+    search_no_artists: "  Sin artistas",
+    search_no_playlists: "  Sin listas",
+    search_load_more_hint: "Cargar más",
+    search_no_more_results: "Sin más resultados",
     queue_title: "Cola de reproducción",
     now_playing_empty: "Sin reproducción — presiona Enter en una canción",
     now_playing_title: "◈ Ahora reproduciendo",
@@ -112,16 +138,18 @@ static ES: Strings = Strings {
     hint_quality: "calidad",
     hint_quit: "salir",
     hint_library: "biblioteca",
-    hint_fav_tracks: "fav tracks",
-    hint_fav_albums: "fav álbumes",
+    hint_fav_tracks: "favoritos",
+    hint_fav_albums: "álbumes fav",
     hint_lang: "idioma",
     hint_add_queue: "añadir cola",
-    library_loading: "  ⟳ Cargando biblioteca...",
-    library_hint: "  Presiona 'i' para cargar playlists y mixes",
+    hint_remove_queue: "eliminar",
+    hint_search_clear: "limpiar búsqueda",
+    lib_playlists: "Listas",
+    lib_mixes: "Mixes",
+    lib_fav_tracks: "Favoritos",
+    lib_fav_albums: "Álbumes Fav",
     library_title: "Biblioteca",
-    col_name: "Nombre",
-    col_info: "Info",
-    col_type: "Tipo",
+    fav_tracks_empty: "  Sin canciones favoritas",
     fav_albums_empty: "  Sin álbumes favoritos",
     fav_albums_title: "Álbumes favoritos",
     col_tracks: "Tracks",
@@ -144,6 +172,8 @@ static ES: Strings = Strings {
     status_session_active: "✓ Sesión activa",
     status_press_l: "Presiona 'L' para iniciar sesión en Tidal",
     status_added_to_queue: "▶ Añadido a la cola",
+    status_already_in_queue: "Ya está en la cola",
+    status_search_cleared: "Búsqueda limpiada",
 };
 
 static EN: Strings = Strings {
@@ -153,6 +183,16 @@ static EN: Strings = Strings {
     tab_library: "Library",
     search_placeholder: "Press / to search...",
     search_results_title: "Results",
+    search_sidebar_tracks: "Tracks",
+    search_sidebar_albums: "Albums",
+    search_sidebar_artists: "Artists",
+    search_sidebar_playlists: "Playlists",
+    search_no_tracks: "  No tracks",
+    search_no_albums: "  No albums",
+    search_no_artists: "  No artists",
+    search_no_playlists: "  No playlists",
+    search_load_more_hint: "Load more",
+    search_no_more_results: "No more results",
     queue_title: "Playback Queue",
     now_playing_empty: "Nothing playing — press Enter on a track",
     now_playing_title: "◈ Now Playing",
@@ -176,16 +216,18 @@ static EN: Strings = Strings {
     hint_quality: "quality",
     hint_quit: "quit",
     hint_library: "library",
-    hint_fav_tracks: "fav tracks",
+    hint_fav_tracks: "favorites",
     hint_fav_albums: "fav albums",
     hint_lang: "language",
     hint_add_queue: "add queue",
-    library_loading: "  ⟳ Loading library...",
-    library_hint: "  Press 'i' to load playlists and mixes",
+    hint_remove_queue: "remove",
+    hint_search_clear: "clear search",
+    lib_playlists: "Playlists",
+    lib_mixes: "Mixes",
+    lib_fav_tracks: "Favorites",
+    lib_fav_albums: "Fav Albums",
     library_title: "Library",
-    col_name: "Name",
-    col_info: "Info",
-    col_type: "Type",
+    fav_tracks_empty: "  No favorite tracks",
     fav_albums_empty: "  No favorite albums",
     fav_albums_title: "Favorite Albums",
     col_tracks: "Tracks",
@@ -208,6 +250,8 @@ static EN: Strings = Strings {
     status_session_active: "✓ Session active",
     status_press_l: "Press 'L' to log in to Tidal",
     status_added_to_queue: "▶ Added to queue",
+    status_already_in_queue: "Already in queue",
+    status_search_cleared: "Search cleared",
 };
 
 static DE: Strings = Strings {
@@ -217,6 +261,16 @@ static DE: Strings = Strings {
     tab_library: "Bibliothek",
     search_placeholder: "/ zum Suchen drücken...",
     search_results_title: "Ergebnisse",
+    search_sidebar_tracks: "Lieder",
+    search_sidebar_albums: "Alben",
+    search_sidebar_artists: "Künstler",
+    search_sidebar_playlists: "Playlists",
+    search_no_tracks: "  Keine Lieder",
+    search_no_albums: "  Keine Alben",
+    search_no_artists: "  Keine Künstler",
+    search_no_playlists: "  Keine Playlists",
+    search_load_more_hint: "Mehr laden",
+    search_no_more_results: "Keine weiteren Ergebnisse",
     queue_title: "Wiedergabeliste",
     now_playing_empty: "Keine Wiedergabe — Enter auf einem Titel drücken",
     now_playing_title: "◈ Jetzt läuft",
@@ -240,16 +294,18 @@ static DE: Strings = Strings {
     hint_quality: "Qualität",
     hint_quit: "beenden",
     hint_library: "Bibliothek",
-    hint_fav_tracks: "Fav-Titel",
+    hint_fav_tracks: "Favoriten",
     hint_fav_albums: "Fav-Alben",
     hint_lang: "Sprache",
     hint_add_queue: "hinzufügen",
-    library_loading: "  ⟳ Bibliothek wird geladen...",
-    library_hint: "  'i' drücken um Playlists und Mixes zu laden",
+    hint_remove_queue: "entfernen",
+    hint_search_clear: "Suche löschen",
+    lib_playlists: "Playlists",
+    lib_mixes: "Mixes",
+    lib_fav_tracks: "Favoriten",
+    lib_fav_albums: "Fav-Alben",
     library_title: "Bibliothek",
-    col_name: "Name",
-    col_info: "Info",
-    col_type: "Typ",
+    fav_tracks_empty: "  Keine Lieblingstitel",
     fav_albums_empty: "  Keine Lieblingsalben",
     fav_albums_title: "Lieblingsalben",
     col_tracks: "Titel",
@@ -272,6 +328,8 @@ static DE: Strings = Strings {
     status_session_active: "✓ Sitzung aktiv",
     status_press_l: "'L' drücken um sich bei Tidal anzumelden",
     status_added_to_queue: "▶ Zur Warteschlange hinzugefügt",
+    status_already_in_queue: "Bereits in der Warteschlange",
+    status_search_cleared: "Suche gelöscht",
 };
 
 static RO: Strings = Strings {
@@ -281,6 +339,16 @@ static RO: Strings = Strings {
     tab_library: "Bibliotecă",
     search_placeholder: "Apasă / pentru a căuta...",
     search_results_title: "Rezultate",
+    search_sidebar_tracks: "Piese",
+    search_sidebar_albums: "Albume",
+    search_sidebar_artists: "Artiști",
+    search_sidebar_playlists: "Playlisturi",
+    search_no_tracks: "  Nicio piesă",
+    search_no_albums: "  Niciun album",
+    search_no_artists: "  Niciun artist",
+    search_no_playlists: "  Niciun playlist",
+    search_load_more_hint: "Încarcă mai mult",
+    search_no_more_results: "Nu mai sunt rezultate",
     queue_title: "Coadă de redare",
     now_playing_empty: "Nimic nu rulează — apasă Enter pe o piesă",
     now_playing_title: "◈ Se redă acum",
@@ -304,16 +372,18 @@ static RO: Strings = Strings {
     hint_quality: "calitate",
     hint_quit: "ieșire",
     hint_library: "bibliotecă",
-    hint_fav_tracks: "piese fav",
+    hint_fav_tracks: "favorite",
     hint_fav_albums: "albume fav",
     hint_lang: "limbă",
     hint_add_queue: "adaugă coadă",
-    library_loading: "  ⟳ Se încarcă biblioteca...",
-    library_hint: "  Apasă 'i' pentru a încărca playlisturi și mixuri",
+    hint_remove_queue: "elimină",
+    hint_search_clear: "șterge căutarea",
+    lib_playlists: "Playlisturi",
+    lib_mixes: "Mixuri",
+    lib_fav_tracks: "Favorite",
+    lib_fav_albums: "Albume Fav",
     library_title: "Bibliotecă",
-    col_name: "Nume",
-    col_info: "Info",
-    col_type: "Tip",
+    fav_tracks_empty: "  Nicio piesă favorită",
     fav_albums_empty: "  Niciun album favorit",
     fav_albums_title: "Albume favorite",
     col_tracks: "Piese",
@@ -336,6 +406,8 @@ static RO: Strings = Strings {
     status_session_active: "✓ Sesiune activă",
     status_press_l: "Apasă 'L' pentru a te autentifica în Tidal",
     status_added_to_queue: "▶ Adăugat în coadă",
+    status_already_in_queue: "Deja în coadă",
+    status_search_cleared: "Căutare ștearsă",
 };
 
 impl Lang {
@@ -395,12 +467,30 @@ impl Lang {
         }
     }
 
+    pub fn load_error(self, e: &str) -> String {
+        match self {
+            Lang::Es => format!("✗ Error cargando: {e}"),
+            Lang::En => format!("✗ Load error: {e}"),
+            Lang::De => format!("✗ Ladefehler: {e}"),
+            Lang::Ro => format!("✗ Eroare la încărcare: {e}"),
+        }
+    }
+
     pub fn searching(self, q: &str) -> String {
         match self {
             Lang::Es => format!("Buscando \"{q}\"..."),
             Lang::En => format!("Searching \"{q}\"..."),
             Lang::De => format!("Suche \"{q}\"..."),
             Lang::Ro => format!("Se caută \"{q}\"..."),
+        }
+    }
+
+    pub fn searching_more(self, _q: &str) -> String {
+        match self {
+            Lang::Es => "Cargando más...".to_string(),
+            Lang::En => "Loading more...".to_string(),
+            Lang::De => "Lade mehr...".to_string(),
+            Lang::Ro => "Se încarcă mai mult...".to_string(),
         }
     }
 
@@ -491,15 +581,6 @@ impl Lang {
             Lang::En => format!("⟳ Loading {title}..."),
             Lang::De => format!("⟳ {title} wird geladen..."),
             Lang::Ro => format!("⟳ Se încarcă {title}..."),
-        }
-    }
-
-    pub fn library_title_with_counts(self, playlists: usize, mixes: usize) -> String {
-        match self {
-            Lang::Es => format!(" Biblioteca ({playlists} playlists, {mixes} mixes) "),
-            Lang::En => format!(" Library ({playlists} playlists, {mixes} mixes) "),
-            Lang::De => format!(" Bibliothek ({playlists} Playlists, {mixes} Mixes) "),
-            Lang::Ro => format!(" Bibliotecă ({playlists} playlisturi, {mixes} mixuri) "),
         }
     }
 
