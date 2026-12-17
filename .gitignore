@@ -2,3 +2,5 @@
 .DS_Store
 .envrc
 .claude/
+__pycache__/
+*.pyc

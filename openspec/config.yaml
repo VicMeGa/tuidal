@@ -1,0 +1,58 @@
+schema: spec-driven
+
+context: |
+  # Tuidal — Terminal-based Tidal Music Player
+
+  ## Tech Stack
+  - Rust (ratatui TUI + tokio async + axum HTTP API)
+  - Python bridge (tidalapi via tidal.py subprocess)
+  - MPV (audio playback engine, controlled via per-play JSON IPC Unix socket)
+  - souvlaki (OS media keys — MPRIS/Linux, Now Playing/macOS)
+  - Kitty Graphics Protocol (inline album art via ratatui-image)
+
+  ## Architecture
+  - Multi-process: Rust main loop + Python subprocess + MPV subprocess
+  - All blocking/network work runs in tokio::spawn tasks
+  - Background tasks → main loop via AppEvent over mpsc::unbounded_channel
+  - Central state lives in App struct (src/app.rs)
+  - Local REST API on port 7837 for external control (Raycast extension)
+
+  ## Conventions
+  - User-facing strings must be added to all 4 languages in src/i18n.rs (ES, EN, DE, RO)
+  - Python bridge communicates exclusively via JSON on stdout — never print debug to stdout
+  - New API commands require changes to ApiCommand enum + api.rs handler
+  - Config persisted at ~/.config/tidal-tui/config.json
+  - Session persisted at ~/.config/tidal-tui/tidalapi_session.json
+  - Debug logs written to user cache dir (~/.cache/tidal-tui/tuidal.log or ~/Library/Caches/tidal-tui/tuidal.log)
+  - Use TUIDAL_PYTHON_PATH env var for custom Python interpreter
+  - Minimize new crate additions; prefer existing deps
+  - No unsafe code without explicit justification
+
+  ## Key Files
+  - src/app.rs:   Core state (App struct), event handling, background task spawning
+  - src/main.rs:  Entry point, tokio event loop, input handling
+  - src/ui.rs:    All ratatui rendering logic
+  - src/tidal.rs: Rust wrapper for Python subprocess
+  - src/player.rs: MPV subprocess management
+  - src/api.rs:   Axum HTTP server
+  - src/i18n.rs:  Translation tables (ES, EN, DE, RO)
+  - src/log.rs:   Cache-scoped file logger
+  - src/media_controls.rs: OS media key integration
+  - tidal.py:     Python bridge (root-level, single source of truth)
+
+rules:
+  proposal:
+    - Always include a "Files Changed" section listing affected source files
+    - Always include a "Non-goals" section to scope the change
+    - Consider cross-process impact (Rust ↔ Python bridge ↔ MPV)
+  specs:
+    - Include the JSON protocol for any new Python bridge commands
+    - Include the HTTP endpoint shape for any new API routes
+    - List all i18n string keys needed (all 4 languages)
+  design:
+    - Reference the AppEvent pattern for any new async operations
+    - Specify thread-safety approach (channel-based, no shared mutable state)
+  tasks:
+    - Break tasks by layer (Python bridge → Rust wrapper → App state → UI → i18n)
+    - Each task should be independently verifiable
+    - Maximum 2 hours per task
