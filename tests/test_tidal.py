@@ -15,6 +15,15 @@ from tidalapi.mix import MixType  # noqa: E402
 
 
 class TestTidalBridge(unittest.TestCase):
+    def test_track_thumbnails_are_optional(self):
+        track = MagicMock()
+        track.album.image.return_value = "https://img.example/320.jpg"
+        self.assertEqual(tidal._track_dict(track)["album"]["cover_url"], "https://img.example/320.jpg")
+        track.album.image.assert_called_once_with(320)
+        track.album.image.side_effect = ValueError("unavailable")
+        self.assertIsNone(tidal._track_dict(track)["album"]["cover_url"])
+        self.assertIsNone(tidal._album_dict(track.album)["coverUrl"])
+
     def _capture_out(self, fn, *args, **kwargs):
         buf = io.StringIO()
         with patch("sys.stdout", buf):

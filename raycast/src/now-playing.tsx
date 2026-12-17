@@ -1,124 +1,148 @@
+import { Action, ActionPanel, Color, Detail, Icon } from "@raycast/api";
+import { api } from "./api";
 import {
-  Action,
-  ActionPanel,
-  Color,
-  Detail,
-  Icon,
-  showToast,
-  Toast,
-} from "@raycast/api";
-import { useEffect, useState } from "react";
-import { api, formatDuration } from "./api";
-import type { Status } from "./types";
+  mint,
+  playbackTag,
+  repeatLabels,
+  timeline,
+  trackMarkdown,
+} from "./presentation";
+import { usePlayback } from "./use-data";
 
 export default function NowPlaying() {
-  const [status, setStatus] = useState<Status | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const { status, loading, error, refresh, command } = usePlayback();
+  const state = status && playbackTag(status.state);
 
-  async function refresh() {
-    try {
-      setStatus(await api.status());
-      setError(false);
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
+  if (!status?.title || !state) {
+    const message =
+      error ??
+      (status?.authenticated
+        ? "Play a track from Search Tidal or Your Library."
+        : "Press L in Tuidal to sign in.");
+    return (
+      <Detail
+        isLoading={loading}
+        markdown={
+          loading
+            ? "Loading playback…"
+            : `## ${error ? "Player unavailable" : "Nothing playing"}\n\n${message}`
+        }
+        actions={
+          <ActionPanel>
+            <Action
+              title="Refresh"
+              icon={Icon.ArrowClockwise}
+              onAction={refresh}
+              shortcut={{ modifiers: ["cmd"], key: "r" }}
+            />
+            {!!status?.queue.length && (
+              <Action
+                title="Next Track"
+                icon={Icon.Forward}
+                onAction={() => command(api.next)}
+                shortcut={{ modifiers: [], key: "arrowRight" }}
+              />
+            )}
+          </ActionPanel>
+        }
+      />
+    );
   }
-
-  useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 3000);
-    return () => clearInterval(id);
-  }, []);
-
-  async function cmd(fn: () => Promise<void>) {
-    try {
-      await fn();
-      setTimeout(refresh, 300);
-    } catch {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: "Tuidal not running",
-      });
-    }
-  }
-
-  const markdown = buildMarkdown(status, error);
+  const position = status.queue_index;
+  const queued = position != null ? status.queue[position] : undefined;
+  const cover = status.cover_url ?? queued?.album.cover_url;
+  const track = trackMarkdown(
+    status.title,
+    status.artist ?? "",
+    status.album ?? "",
+    cover,
+  );
+  const codec = status.codec?.toUpperCase();
+  const hiRes =
+    (status.bit_depth ?? 0) > 16 || (status.sample_rate ?? 0) > 48000;
+  const quality = codec === "FLAC" && hiRes ? "Hi-Res FLAC" : codec;
 
   return (
     <Detail
-      isLoading={loading}
-      markdown={markdown}
+      navigationTitle="Now Playing"
+      markdown={`${track}\n\n${timeline(status)}`}
       metadata={
-        status?.title ? (
-          <Detail.Metadata>
-            <Detail.Metadata.Label
-              title="Status"
-              text={status.state}
-              icon={
-                status.state === "playing"
-                  ? { source: Icon.Play, tintColor: Color.Green }
-                  : status.state === "paused"
-                    ? { source: Icon.Pause, tintColor: Color.Yellow }
-                    : { source: Icon.Stop, tintColor: Color.SecondaryText }
-              }
+        <Detail.Metadata>
+          <Detail.Metadata.TagList title="Playback">
+            <Detail.Metadata.TagList.Item
+              text={state.value}
+              color={state.color}
+              icon={status.state === "playing" ? Icon.Play : Icon.Pause}
             />
-            <Detail.Metadata.Separator />
-            <Detail.Metadata.Label title="Volume" text={`${status.volume}%`} />
-            <Detail.Metadata.Label
-              title="Time"
-              text={`${formatDuration(status.elapsed)} / ${status.duration ? formatDuration(status.duration) : "?:??"}`}
-            />
-            <Detail.Metadata.Label
-              title="Shuffle"
-              text={status.shuffle ? "On" : "Off"}
-              icon={status.shuffle ? Icon.Shuffle : undefined}
-            />
-            <Detail.Metadata.Label title="Repeat" text={status.repeat} />
-            {status.codec && (
-              <Detail.Metadata.Label
-                title="Quality"
-                text={`${status.bit_depth ? `${status.bit_depth}bit / ` : ""}${((status.sample_rate ?? 0) / 1000).toFixed(1).replace(/\.0$/, "")}kHz ${status.codec.toUpperCase()}`}
+          </Detail.Metadata.TagList>
+          {quality && (
+            <Detail.Metadata.TagList title="Quality">
+              <Detail.Metadata.TagList.Item
+                text={quality}
+                color={
+                  hiRes ? Color.Orange : codec === "AAC" ? Color.Blue : mint
+                }
               />
-            )}
-            <Detail.Metadata.Separator />
+            </Detail.Metadata.TagList>
+          )}
+          {!!status.sample_rate && (
             <Detail.Metadata.Label
-              title="Queue"
-              text={
-                status.queue.length
-                  ? `${(status.queue_index ?? 0) + 1} / ${status.queue.length}`
-                  : "—"
-              }
+              title="Audio"
+              icon={Icon.Waveform}
+              text={`${status.bit_depth ? status.bit_depth + " bit · " : ""}${status.sample_rate / 1000} kHz`}
             />
-          </Detail.Metadata>
-        ) : undefined
+          )}
+          <Detail.Metadata.Label
+            title="Volume"
+            icon={Icon.Speaker}
+            text={`${status.volume}%`}
+          />
+          <Detail.Metadata.Separator />
+          <Detail.Metadata.Label
+            title="Shuffle"
+            text={status.shuffle ? "On" : "Off"}
+            icon={Icon.Shuffle}
+          />
+          <Detail.Metadata.Label
+            title="Repeat"
+            text={repeatLabels[status.repeat]}
+            icon={Icon.Repeat}
+          />
+          <Detail.Metadata.Label
+            title="Queue"
+            icon={Icon.List}
+            text={
+              queued && position != null
+                ? `${position + 1} / ${status.queue.length}`
+                : `${status.queue.length} tracks`
+            }
+          />
+        </Detail.Metadata>
       }
       actions={
         <ActionPanel>
           <ActionPanel.Section title="Playback">
             <Action
-              title={status?.state === "playing" ? "Pause" : "Play"}
-              icon={status?.state === "playing" ? Icon.Pause : Icon.Play}
-              onAction={() => cmd(api.playPause)}
+              title={status.state === "playing" ? "Pause" : "Play"}
+              icon={status.state === "playing" ? Icon.Pause : Icon.Play}
+              onAction={() => command(api.playPause)}
             />
             <Action
               title="Next Track"
               icon={Icon.Forward}
-              onAction={() => cmd(api.next)}
+              onAction={() => command(api.next)}
               shortcut={{ modifiers: [], key: "arrowRight" }}
             />
             <Action
               title="Previous Track"
               icon={Icon.Rewind}
-              onAction={() => cmd(api.previous)}
+              onAction={() => command(api.previous)}
               shortcut={{ modifiers: [], key: "arrowLeft" }}
             />
             <Action
               title="Start Radio"
               icon={Icon.Speaker}
-              onAction={() => cmd(() => api.startRadio())}
+              onAction={() => command(() => api.startRadio())}
               shortcut={{ modifiers: ["cmd", "shift"], key: "r" }}
             />
           </ActionPanel.Section>
@@ -126,12 +150,12 @@ export default function NowPlaying() {
             <Action
               title="Toggle Shuffle"
               icon={Icon.Shuffle}
-              onAction={() => cmd(api.shuffle)}
+              onAction={() => command(api.shuffle)}
             />
             <Action
               title="Cycle Repeat"
               icon={Icon.Repeat}
-              onAction={() => cmd(api.repeat)}
+              onAction={() => command(api.repeat)}
             />
           </ActionPanel.Section>
           <ActionPanel.Section>
@@ -146,24 +170,4 @@ export default function NowPlaying() {
       }
     />
   );
-}
-
-function buildMarkdown(status: Status | null, error: boolean): string {
-  if (error) return "## ⚠️ Tuidal not running\n\nStart the app and try again.";
-  if (!status || status.state === "stopped" || !status.title)
-    return "## Nothing playing\n\nOpen Tuidal and start a track.";
-
-  const parts = [];
-
-  if (status.cover_url) {
-    // Large centered image using Markdown
-    parts.push(`<img src="${status.cover_url}" alt="${status.album}" width="400" />`);
-    parts.push("");
-  }
-
-  parts.push(`# ${status.title}`);
-  parts.push(`### ${status.artist}`);
-  parts.push(`*${status.album}*`);
-
-  return parts.join("\n");
 }

@@ -1,21 +1,22 @@
 export interface Status {
   state: "playing" | "paused" | "stopped";
-  title?: string;
-  artist?: string;
-  album?: string;
-  duration?: number;
+  track_id?: number | null;
+  title?: string | null;
+  artist?: string | null;
+  album?: string | null;
+  duration?: number | null;
   elapsed: number;
   volume: number;
   progress: number;
   bit_depth?: number | null;
-  sample_rate?: number;
-  codec?: string;
-  cover_url?: string;
+  sample_rate?: number | null;
+  codec?: string | null;
+  cover_url?: string | null;
   shuffle: boolean;
   repeat: "off" | "one" | "all";
   authenticated: boolean;
   queue: Track[];
-  queue_index?: number;
+  queue_index?: number | null;
 }
 
 export interface Track {
@@ -25,7 +26,7 @@ export interface Track {
   track_number?: number;
   artists: Artist[];
   album: Album;
-  audio_quality?: string;
+  audio_quality?: string | null;
   explicit?: boolean;
 }
 
@@ -37,6 +38,7 @@ export interface Artist {
 export interface Album {
   id: number;
   title: string;
+  cover_url?: string | null;
 }
 
 export interface FavAlbum {
@@ -45,7 +47,7 @@ export interface FavAlbum {
   numberOfTracks: number;
   duration: number;
   artists: Artist[];
-  coverUrl?: string;
+  coverUrl?: string | null;
 }
 
 export interface Playlist {
@@ -68,15 +70,12 @@ export interface Library {
   mixes: Mix[];
 }
 
-export interface QueueResponse {
-  tracks: Track[];
-  current_index?: number;
-}
-
 export interface PlayTrackRequest {
   id: number;
   title: string;
   artist: string;
   album: string;
   duration: number;
+  cover_url?: string | null;
+  audio_quality?: string | null;
 }

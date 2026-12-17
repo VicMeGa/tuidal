@@ -1,107 +1,182 @@
-import { Icon, MenuBarExtra } from "@raycast/api";
+import {
+  Cache,
+  environment,
+  Icon,
+  launchCommand,
+  LaunchType,
+  MenuBarExtra,
+  showHUD,
+} from "@raycast/api";
 import { useEffect, useState } from "react";
-import { api, formatDuration } from "./api";
-import type { Status } from "./types";
+import { api } from "./api";
+import {
+  artwork,
+  audioFormat,
+  mint,
+  repeatLabels,
+  timeline,
+} from "./presentation";
+import { usePlayback } from "./use-data";
+
+const cache = new Cache();
+const hiddenKey = "menu-bar-player-hidden";
+
+function shorten(title: string, limit = 36) {
+  const chars = Array.from(title);
+  return chars.length > limit
+    ? chars
+        .slice(0, limit - 1)
+        .join("")
+        .trimEnd() + "…"
+    : title;
+}
+
+async function openView(name: "queue" | "now-playing") {
+  try {
+    await launchCommand({ name, type: LaunchType.UserInitiated });
+  } catch {
+    await showHUD("Enable this Tuidal command in Raycast settings");
+  }
+}
 
 export default function MenuBarPlayer() {
-  const [status, setStatus] = useState<Status | null>(null);
-
-  async function refresh() {
-    try {
-      setStatus(await api.status());
-    } catch {
-      setStatus(null);
-    }
-  }
+  // An explicit launch from Raycast search restores a previously hidden player.
+  const [hidden, setHidden] = useState(
+    () =>
+      environment.launchType === LaunchType.Background && cache.has(hiddenKey),
+  );
 
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 10_000);
-    return () => clearInterval(id);
+    if (
+      environment.launchType === LaunchType.UserInitiated &&
+      cache.has(hiddenKey)
+    ) {
+      cache.remove(hiddenKey);
+    }
   }, []);
 
-  async function cmd(fn: () => Promise<void>) {
-    try {
-      await fn();
-      setTimeout(refresh, 300);
-    } catch {
-      /* tuidal not running */
-    }
+  function hide() {
+    cache.set(hiddenKey, "true");
+    setHidden(true);
   }
 
-  const isPlaying = status?.state === "playing";
-  const hasTracks = !!status?.title;
+  return hidden ? null : <PlayerMenu onHide={hide} />;
+}
 
-  const barTitle = hasTracks
-    ? `${status!.artist} — ${status!.title}`
-    : undefined;
-
-  const elapsed = status ? formatDuration(status.elapsed) : "";
-  const duration = status?.duration ? formatDuration(status.duration) : "";
-  const progress = status ? Math.round(status.progress * 100) : 0;
+function PlayerMenu({ onHide }: { onHide: () => void }) {
+  const { status, loading, error, refresh, command } = usePlayback(10000);
+  const playing = status?.state === "playing";
+  const active = status?.title && status.state !== "stopped";
+  const title = active
+    ? [status.artist, status.title].filter(Boolean).join(" — ")
+    : "";
+  const icon = active ? (playing ? Icon.Waveform : Icon.Pause) : Icon.Music;
 
   return (
-    <MenuBarExtra icon={Icon.Music} title={barTitle} tooltip="Tuidal">
-      {hasTracks ? (
-        <>
+    <MenuBarExtra
+      icon={icon}
+      title={title ? shorten(title) : undefined}
+      tooltip={title || "Tuidal"}
+      isLoading={loading}
+    >
+      {active ? (
+        <MenuBarExtra.Section>
           <MenuBarExtra.Item
-            title={`${isPlaying ? "▶" : "⏸"} ${status!.title}`}
+            title={shorten(status.title ?? "", 48)}
+            subtitle={shorten(status.artist ?? "")}
+            icon={artwork(status.cover_url)}
+            tooltip={[title, status.album].filter(Boolean).join("\n")}
+            onAction={() => openView("now-playing")}
           />
-          <MenuBarExtra.Item title={`   by ${status!.artist}`} />
-          <MenuBarExtra.Item title={`   ${status!.album}`} />
-          {elapsed && (
-            <MenuBarExtra.Item
-              title={`   ${elapsed} / ${duration}  (${progress}%)`}
-            />
-          )}
-          <MenuBarExtra.Separator />
-        </>
+          <MenuBarExtra.Item
+            title={timeline(status, 12)}
+            subtitle={audioFormat(status)}
+          />
+        </MenuBarExtra.Section>
       ) : (
         <MenuBarExtra.Item
-          title={status ? "Nothing playing" : "Tuidal not running"}
+          title={
+            loading
+              ? "Loading…"
+              : error
+                ? "Player unavailable"
+                : "Nothing playing"
+          }
+          tooltip={error}
         />
       )}
-
-      <MenuBarExtra.Item
-        title={isPlaying ? "Pause" : "Play"}
-        icon={isPlaying ? Icon.Pause : Icon.Play}
-        shortcut={{ modifiers: [], key: "space" }}
-        onAction={() => cmd(api.playPause)}
-      />
-      <MenuBarExtra.Item
-        title="Next Track"
-        icon={Icon.Forward}
-        shortcut={{ modifiers: [], key: "arrowRight" }}
-        onAction={() => cmd(api.next)}
-      />
-      <MenuBarExtra.Item
-        title="Previous Track"
-        icon={Icon.Rewind}
-        shortcut={{ modifiers: [], key: "arrowLeft" }}
-        onAction={() => cmd(api.previous)}
-      />
-
-      <MenuBarExtra.Separator />
-
-      <MenuBarExtra.Item
-        title={`Shuffle: ${status?.shuffle ? "On" : "Off"}`}
-        icon={Icon.Shuffle}
-        onAction={() => cmd(api.shuffle)}
-      />
-      <MenuBarExtra.Item
-        title={`Repeat: ${status?.repeat ?? "all"}`}
-        icon={Icon.Repeat}
-        onAction={() => cmd(api.repeat)}
-      />
-
-      <MenuBarExtra.Separator />
-
-      <MenuBarExtra.Item
-        title="Refresh"
-        icon={Icon.ArrowClockwise}
-        shortcut={{ modifiers: ["cmd"], key: "r" }}
-        onAction={refresh}
-      />
+      {status && (
+        <MenuBarExtra.Section>
+          {active && (
+            <MenuBarExtra.Item
+              title={playing ? "Pause" : "Play"}
+              icon={playing ? Icon.Pause : Icon.Play}
+              shortcut={{ modifiers: [], key: "space" }}
+              onAction={() => command(api.playPause)}
+            />
+          )}
+          <MenuBarExtra.Item
+            title="Next Track"
+            icon={Icon.Forward}
+            shortcut={{ modifiers: [], key: "arrowRight" }}
+            onAction={() => command(api.next)}
+          />
+          <MenuBarExtra.Item
+            title="Previous Track"
+            icon={Icon.Rewind}
+            shortcut={{ modifiers: [], key: "arrowLeft" }}
+            onAction={() => command(api.previous)}
+          />
+        </MenuBarExtra.Section>
+      )}
+      {status && (
+        <MenuBarExtra.Section>
+          <MenuBarExtra.Item
+            title="Shuffle"
+            subtitle={status.shuffle ? "On" : "Off"}
+            icon={
+              status.shuffle
+                ? { source: Icon.Checkmark, tintColor: mint }
+                : Icon.Shuffle
+            }
+            onAction={() => command(api.shuffle)}
+          />
+          <MenuBarExtra.Item
+            title="Repeat"
+            subtitle={repeatLabels[status.repeat]}
+            icon={
+              status.repeat === "off"
+                ? Icon.Repeat
+                : { source: Icon.Repeat, tintColor: mint }
+            }
+            onAction={() => command(api.repeat)}
+          />
+        </MenuBarExtra.Section>
+      )}
+      <MenuBarExtra.Section>
+        <MenuBarExtra.Item
+          title="Open Queue"
+          icon={Icon.List}
+          onAction={() => openView("queue")}
+        />
+        <MenuBarExtra.Item
+          title="Now Playing"
+          icon={Icon.Headphones}
+          onAction={() => openView("now-playing")}
+        />
+        <MenuBarExtra.Item
+          title="Refresh"
+          icon={Icon.ArrowClockwise}
+          shortcut={{ modifiers: ["cmd"], key: "r" }}
+          onAction={refresh}
+        />
+        <MenuBarExtra.Item
+          title="Hide Menu Bar Player"
+          icon={Icon.EyeDisabled}
+          tooltip="Run Menu Bar Player in Raycast to show it again"
+          onAction={onHide}
+        />
+      </MenuBarExtra.Section>
     </MenuBarExtra>
   );
 }

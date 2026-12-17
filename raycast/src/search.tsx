@@ -1,105 +1,75 @@
-import {
-  Action,
-  ActionPanel,
-  Icon,
-  List,
-  showToast,
-  Toast,
-} from "@raycast/api";
-import { useState } from "react";
-import {
-  api,
-  artistNames,
-  formatDuration,
-  playTrack,
-  qualityIcon,
-} from "./api";
-import type { Track } from "./types";
+import { Action, ActionPanel, Icon, List } from "@raycast/api";
+import { useCallback, useState } from "react";
+import { api } from "./api";
+import { currentId, mint } from "./presentation";
+import { TrackItem } from "./track-item";
+import { useData } from "./use-data";
 
 export default function Search() {
-  const [results, setResults] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  async function search(q: string) {
-    if (!q.trim()) {
-      setResults([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      setResults(await api.search(q));
-    } catch {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: "Tuidal not running",
-      });
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function play(track: Track) {
-    try {
-      await playTrack(track);
-      await showToast({
-        style: Toast.Style.Success,
-        title: `▶ ${track.title}`,
-      });
-    } catch {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: "Tuidal not running",
-      });
-    }
-  }
+  const [query, setQuery] = useState("");
+  const [showDetail, setShowDetail] = useState(false);
+  const search = useCallback(
+    () => (query ? api.search(query) : Promise.resolve([])),
+    [query],
+  );
+  const { data: results, error, loading, refresh } = useData(search);
+  const { data: status } = useData(api.status, 3000);
+  const playing = currentId(status);
 
   return (
     <List
       isLoading={loading}
-      searchBarPlaceholder="Search Tidal…"
-      onSearchTextChange={search}
+      searchBarPlaceholder="Search by song, artist or album…"
+      onSearchTextChange={(text) => setQuery(text.trim())}
+      filtering={false}
       throttle
+      isShowingDetail={showDetail && !!results?.length}
     >
-      {results.map((track) => (
-        <List.Item
+      {results?.map((track) => (
+        <TrackItem
           key={track.id}
-          icon={qualityIcon(track.audio_quality)}
-          title={track.title}
-          subtitle={artistNames(track.artists)}
-          accessories={[
-            { text: track.album.title },
-            { text: formatDuration(track.duration) },
-          ]}
-          actions={
-            <ActionPanel>
-              <Action
-                title="Play"
-                icon={Icon.Play}
-                onAction={() => play(track)}
-              />
-              <Action
-                title="Start Radio"
-                icon={Icon.Speaker}
-                onAction={async () => {
-                  try {
-                    await api.startRadio(track.id);
-                    await showToast({
-                      style: Toast.Style.Success,
-                      title: `📻 Radio: ${track.title}`,
-                    });
-                  } catch {
-                    await showToast({
-                      style: Toast.Style.Failure,
-                      title: "Tuidal not running",
-                    });
-                  }
-                }}
-                shortcut={{ modifiers: ["cmd"], key: "r" }}
-              />
-            </ActionPanel>
-          }
+          track={track}
+          playback={playing === track.id ? status?.state : undefined}
+          showDetail={showDetail}
+          toggleDetail={() => setShowDetail(!showDetail)}
         />
       ))}
+      {!results?.length && (
+        <List.EmptyView
+          icon={{
+            source: error ? Icon.ExclamationMark : Icon.MagnifyingGlass,
+            tintColor: mint,
+          }}
+          title={
+            error
+              ? "Search unavailable"
+              : loading
+                ? "Searching…"
+                : query
+                  ? "No tracks found"
+                  : "Search Tidal"
+          }
+          description={
+            error ??
+            (loading
+              ? undefined
+              : query
+                ? "Try another title or artist."
+                : "Type a song, artist or album to find tracks.")
+          }
+          actions={
+            error ? (
+              <ActionPanel>
+                <Action
+                  title="Retry"
+                  icon={Icon.ArrowClockwise}
+                  onAction={refresh}
+                />
+              </ActionPanel>
+            ) : undefined
+          }
+        />
+      )}
     </List>
   );
 }

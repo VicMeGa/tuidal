@@ -1,329 +1,233 @@
-import {
-  Action,
-  ActionPanel,
-  Icon,
-  List,
-  showToast,
-  Toast,
-  useNavigation,
-} from "@raycast/api";
-import { useEffect, useState } from "react";
-import {
-  api,
-  artistNames,
-  formatDuration,
-  playTrack,
-  qualityIcon,
-} from "./api";
-import type { FavAlbum, Mix, Playlist, Track } from "./types";
+import { Action, ActionPanel, Color, Grid, Icon, List } from "@raycast/api";
+import { api, artistNames } from "./api";
+import { artwork, mint } from "./presentation";
+import { TrackItem } from "./track-item";
+import type { Track } from "./types";
+import { useData } from "./use-data";
 
-// ── Shared track list ─────────────────────────────────────────────────────────
+function retryActions(refresh: () => void) {
+  return (
+    <ActionPanel>
+      <Action title="Retry" icon={Icon.ArrowClockwise} onAction={refresh} />
+    </ActionPanel>
+  );
+}
 
 function TrackList({
-  tracks,
   title,
-  isLoading = false,
+  load,
 }: {
-  tracks: Track[];
   title: string;
-  isLoading?: boolean;
+  load: () => Promise<Track[]>;
 }) {
-  async function play(track: Track) {
-    try {
-      await playTrack(track);
-      await showToast({
-        style: Toast.Style.Success,
-        title: `▶ ${track.title}`,
-      });
-    } catch {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: "Tuidal not running",
-      });
-    }
-  }
-
+  const { data: tracks, loading, error, refresh } = useData(load);
   return (
-    <List navigationTitle={title} isLoading={isLoading}>
-      {tracks.map((track, i) => (
-        <List.Item
-          key={`${track.id}-${i}`}
-          icon={qualityIcon(track.audio_quality)}
-          title={track.title}
-          subtitle={artistNames(track.artists)}
-          accessories={[{ text: formatDuration(track.duration) }]}
-          actions={
-            <ActionPanel>
-              <Action
-                title="Play"
-                icon={Icon.Play}
-                onAction={() => play(track)}
-              />
-            </ActionPanel>
+    <List
+      navigationTitle={title}
+      isLoading={loading}
+      searchBarPlaceholder="Filter tracks…"
+    >
+      {!tracks?.length && (
+        <List.EmptyView
+          icon={{
+            source: error ? Icon.ExclamationMark : Icon.Music,
+            tintColor: mint,
+          }}
+          title={
+            error
+              ? "Tracks unavailable"
+              : loading
+                ? "Loading tracks…"
+                : "No tracks here yet"
           }
+          description={error ?? title}
+          actions={error ? retryActions(refresh) : undefined}
         />
+      )}
+      {tracks?.map((track, i) => (
+        <TrackItem key={`${track.id}-${i}`} track={track} />
       ))}
     </List>
   );
 }
 
-// ── Lazy-loading wrappers ─────────────────────────────────────────────────────
-
-function PlaylistDetail({ uuid, title }: { uuid: string; title: string }) {
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .playlistTracks(uuid)
-      .then(setTracks)
-      .catch(() =>
-        showToast({
-          style: Toast.Style.Failure,
-          title: "Failed to load playlist",
-        }),
-      )
-      .finally(() => setLoading(false));
-  }, [uuid]);
-  return <TrackList tracks={tracks} title={title} isLoading={loading} />;
-}
-
-function MixDetail({ id, title }: { id: string; title: string }) {
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .mixTracks(id)
-      .then(setTracks)
-      .catch(() =>
-        showToast({ style: Toast.Style.Failure, title: "Failed to load mix" }),
-      )
-      .finally(() => setLoading(false));
-  }, [id]);
-  return <TrackList tracks={tracks} title={title} isLoading={loading} />;
-}
-
-function AlbumDetail({ id, title }: { id: number; title: string }) {
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .albumTracks(id)
-      .then(setTracks)
-      .catch(() =>
-        showToast({
-          style: Toast.Style.Failure,
-          title: "Failed to load album",
-        }),
-      )
-      .finally(() => setLoading(false));
-  }, [id]);
-  return <TrackList tracks={tracks} title={title} isLoading={loading} />;
-}
-
-// ── Favorite albums list ──────────────────────────────────────────────────────
-
-function FavAlbumList({
-  albums,
-  isLoading = false,
-}: {
-  albums: FavAlbum[];
-  isLoading?: boolean;
-}) {
-  const { push } = useNavigation();
+function FavoriteAlbums() {
+  const { data: albums, loading, error, refresh } = useData(api.favoriteAlbums);
   return (
-    <List navigationTitle="Favorite Albums" isLoading={isLoading}>
-      {albums.map((album) => (
-        <List.Item
+    <Grid
+      navigationTitle="Favorite Albums"
+      columns={4}
+      aspectRatio="1"
+      inset={Grid.Inset.Zero}
+      isLoading={loading}
+      searchBarPlaceholder="Filter albums or artists…"
+    >
+      {!albums?.length && (
+        <Grid.EmptyView
+          icon={{
+            source: error ? Icon.ExclamationMark : Icon.Cd,
+            tintColor: mint,
+          }}
+          title={
+            error
+              ? "Albums unavailable"
+              : loading
+                ? "Loading albums…"
+                : "No favorite albums"
+          }
+          description={
+            error ??
+            (loading ? undefined : "Save an album in Tidal to see it here.")
+          }
+          actions={error ? retryActions(refresh) : undefined}
+        />
+      )}
+      {albums?.map((album) => (
+        <Grid.Item
           key={album.id}
-          icon={Icon.Music}
+          content={{
+            value: artwork(album.coverUrl),
+            tooltip: `${album.numberOfTracks} tracks`,
+          }}
           title={album.title}
           subtitle={artistNames(album.artists)}
-          accessories={[{ text: `${album.numberOfTracks} tracks` }]}
+          keywords={album.artists.map((artist) => artist.name)}
           actions={
             <ActionPanel>
-              <Action
+              <Action.Push
                 title="Open Album"
                 icon={Icon.ChevronRight}
-                onAction={() =>
-                  push(<AlbumDetail id={album.id} title={album.title} />)
+                target={
+                  <TrackList
+                    title={album.title}
+                    load={() => api.albumTracks(album.id)}
+                  />
                 }
               />
             </ActionPanel>
           }
         />
       ))}
-    </List>
+    </Grid>
   );
 }
-
-// ── Favorites track list ──────────────────────────────────────────────────────
-
-function FavoritesDetail() {
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .favorites()
-      .then(setTracks)
-      .catch(() =>
-        showToast({
-          style: Toast.Style.Failure,
-          title: "Failed to load favorites",
-        }),
-      )
-      .finally(() => setLoading(false));
-  }, []);
-  return (
-    <TrackList tracks={tracks} title="Favorite Tracks" isLoading={loading} />
-  );
-}
-
-function FavAlbumsDetail() {
-  const [albums, setAlbums] = useState<FavAlbum[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .favoriteAlbums()
-      .then(setAlbums)
-      .catch(() =>
-        showToast({
-          style: Toast.Style.Failure,
-          title: "Failed to load albums",
-        }),
-      )
-      .finally(() => setLoading(false));
-  }, []);
-  return <FavAlbumList albums={albums} isLoading={loading} />;
-}
-
-function NewReleasesDetail() {
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api
-      .newReleases()
-      .then(setTracks)
-      .catch(() =>
-        showToast({
-          style: Toast.Style.Failure,
-          title: "Failed to load new releases",
-        }),
-      )
-      .finally(() => setLoading(false));
-  }, []);
-  return (
-    <TrackList tracks={tracks} title="New Releases" isLoading={loading} />
-  );
-}
-
-// ── Main library view ─────────────────────────────────────────────────────────
 
 export default function Library() {
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [mixes, setMixes] = useState<Mix[]>([]);
-  const [loading, setLoading] = useState(true);
-  const { push } = useNavigation();
-
-  useEffect(() => {
-    api
-      .library()
-      .then(({ playlists, mixes }) => {
-        setPlaylists(playlists);
-        setMixes(mixes);
-      })
-      .catch(() =>
-        showToast({ style: Toast.Style.Failure, title: "Tuidal not running" }),
-      )
-      .finally(() => setLoading(false));
-  }, []);
-
+  const { data, loading, error, refresh } = useData(api.library);
   return (
-    <List isLoading={loading} navigationTitle="Your Library">
+    <List
+      isLoading={loading}
+      navigationTitle="Your Library"
+      searchBarPlaceholder="Filter your library…"
+    >
+      {error && (
+        <List.Item
+          icon={Icon.ExclamationMark}
+          title="Playlists and mixes unavailable"
+          subtitle={error}
+          actions={retryActions(refresh)}
+        />
+      )}
       <List.Section title="Collection">
         <List.Item
-          icon={Icon.Heart}
+          icon={{ source: Icon.Heart, tintColor: Color.Red }}
           title="Favorite Tracks"
           actions={
             <ActionPanel>
-              <Action
-                title="Open"
+              <Action.Push
+                title="Open Favorite Tracks"
                 icon={Icon.ChevronRight}
-                onAction={() => push(<FavoritesDetail />)}
+                target={
+                  <TrackList title="Favorite Tracks" load={api.favorites} />
+                }
               />
             </ActionPanel>
           }
         />
         <List.Item
-          icon={Icon.Music}
+          icon={{ source: Icon.Cd, tintColor: mint }}
           title="Favorite Albums"
           actions={
             <ActionPanel>
-              <Action
-                title="Open"
-                icon={Icon.ChevronRight}
-                onAction={() => push(<FavAlbumsDetail />)}
+              <Action.Push
+                title="Browse Albums"
+                icon={Icon.AppWindowGrid2x2}
+                target={<FavoriteAlbums />}
               />
             </ActionPanel>
           }
         />
         <List.Item
-          icon={Icon.Stars}
+          icon={{ source: Icon.Stars, tintColor: Color.Orange }}
           title="New Releases"
           actions={
             <ActionPanel>
-              <Action
-                title="Open"
+              <Action.Push
+                title="Open New Releases"
                 icon={Icon.ChevronRight}
-                onAction={() => push(<NewReleasesDetail />)}
+                target={
+                  <TrackList title="New Releases" load={api.newReleases} />
+                }
               />
             </ActionPanel>
           }
         />
       </List.Section>
-
-      <List.Section title={`Playlists (${playlists.length})`}>
-        {playlists.map((pl) => (
-          <List.Item
-            key={pl.uuid}
-            icon={Icon.List}
-            title={pl.title}
-            accessories={[{ text: `${pl.numberOfTracks} tracks` }]}
-            actions={
-              <ActionPanel>
-                <Action
-                  title="Open Playlist"
-                  icon={Icon.ChevronRight}
-                  onAction={() =>
-                    push(<PlaylistDetail uuid={pl.uuid} title={pl.title} />)
-                  }
-                />
-              </ActionPanel>
-            }
-          />
-        ))}
-      </List.Section>
-
-      <List.Section title={`Mixes (${mixes.length})`}>
-        {mixes.map((mix) => (
-          <List.Item
-            key={mix.id}
-            icon={Icon.Stars}
-            title={mix.title}
-            subtitle={mix.subTitle}
-            actions={
-              <ActionPanel>
-                <Action
-                  title="Open Mix"
-                  icon={Icon.ChevronRight}
-                  onAction={() =>
-                    push(<MixDetail id={mix.id} title={mix.title} />)
-                  }
-                />
-              </ActionPanel>
-            }
-          />
-        ))}
-      </List.Section>
+      {data && (
+        <List.Section
+          title="Playlists"
+          subtitle={String(data.playlists.length)}
+        >
+          {data.playlists.map((playlist) => (
+            <List.Item
+              key={playlist.uuid}
+              icon={{ source: Icon.List, tintColor: mint }}
+              title={playlist.title}
+              accessories={[{ text: `${playlist.numberOfTracks} tracks` }]}
+              actions={
+                <ActionPanel>
+                  <Action.Push
+                    title="Open Playlist"
+                    icon={Icon.ChevronRight}
+                    target={
+                      <TrackList
+                        title={playlist.title}
+                        load={() => api.playlistTracks(playlist.uuid)}
+                      />
+                    }
+                  />
+                </ActionPanel>
+              }
+            />
+          ))}
+        </List.Section>
+      )}
+      {data && (
+        <List.Section title="Mixes" subtitle={String(data.mixes.length)}>
+          {data.mixes.map((mix) => (
+            <List.Item
+              key={mix.id}
+              icon={{ source: Icon.Waveform, tintColor: Color.Blue }}
+              title={mix.title}
+              subtitle={mix.subTitle}
+              actions={
+                <ActionPanel>
+                  <Action.Push
+                    title="Open Mix"
+                    icon={Icon.ChevronRight}
+                    target={
+                      <TrackList
+                        title={mix.title}
+                        load={() => api.mixTracks(mix.id)}
+                      />
+                    }
+                  />
+                </ActionPanel>
+              }
+            />
+          ))}
+        </List.Section>
+      )}
     </List>
   );
 }

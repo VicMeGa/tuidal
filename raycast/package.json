@@ -20,7 +20,8 @@
       "title": "Menu Bar Player",
       "subtitle": "Tuidal",
       "description": "Current track in the menu bar with controls",
-      "mode": "menu-bar"
+      "mode": "menu-bar",
+      "interval": "10s"
     },
     {
       "name": "search",

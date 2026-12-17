@@ -2,7 +2,6 @@ import type {
   FavAlbum,
   Library,
   PlayTrackRequest,
-  QueueResponse,
   Status,
   Track,
 } from "./types";
@@ -47,8 +46,7 @@ export const api = {
     post(`/radio${trackId ? `?track_id=${trackId}` : ""}`),
   justPlay: (q: string) => post(`/just-play?q=${encodeURIComponent(q)}`),
 
-  // Queue & search
-  queue: () => get<QueueResponse>("/queue"),
+  // Search
   search: (q: string, limit = 20) =>
     get<Track[]>(`/search?q=${encodeURIComponent(q)}&limit=${limit}`),
 
@@ -74,19 +72,8 @@ export function formatDuration(seconds: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function qualityIcon(quality?: string): string {
-  switch (quality) {
-    case "HI_RES_LOSSLESS":
-      return "◈";
-    case "LOSSLESS":
-      return "◆";
-    default:
-      return "◇";
-  }
-}
-
 export function progressBar(progress: number, width = 32): string {
-  const position = Math.round(progress * width);
+  const position = Math.round(Math.max(0, Math.min(1, progress || 0)) * width);
   const filled = "━".repeat(position);
   const empty = "─".repeat(width - position);
   return `${filled}●${empty}`;
@@ -99,5 +86,7 @@ export async function playTrack(track: Track): Promise<void> {
     artist: artistNames(track.artists),
     album: track.album.title,
     duration: track.duration,
+    cover_url: track.album.cover_url,
+    audio_quality: track.audio_quality,
   });
 }

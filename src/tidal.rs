@@ -55,6 +55,7 @@ pub struct Artist {
 pub struct Album {
     pub id:    u64,
     pub title: String,
+    pub cover_url: Option<String>,
 }
 
 #[allow(dead_code)]

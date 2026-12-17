@@ -36,7 +36,7 @@ See the current track, artist, album, progress bar, and audio quality (HiRes / L
 
 ### Menu Bar Player
 
-Always-on track info in your menu bar. Shows artist and title while playing, with a dropdown for full playback controls. Refreshes every 10 seconds.
+Shows the artist and track title in the menu bar, with playback controls in the dropdown. Choose **Hide Menu Bar Player** to remove it while music continues playing. Run **Menu Bar Player** from Raycast search to show it again.
 
 ### Search Tidal
 

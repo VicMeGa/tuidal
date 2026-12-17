@@ -227,6 +227,14 @@ def cmd_stream(track_id: int, quality_str: str = "LOSSLESS"):
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
+def _thumbnail(album):
+    try:
+        return album.image(320)
+    except Exception:
+        # Missing artwork should not prevent browsing the rest of a collection.
+        return None
+
+
 def _track_dict(t: tidalapi.Track) -> dict:
     return {
         "id":            t.id,
@@ -234,7 +242,7 @@ def _track_dict(t: tidalapi.Track) -> dict:
         "duration":      t.duration,
         "track_number":  getattr(t, "track_num", None),
         "artists":       [{"id": a.id, "name": a.name} for a in t.artists],
-        "album":         {"id": t.album.id, "title": t.album.name},
+        "album":         {"id": t.album.id, "title": t.album.name, "cover_url": _thumbnail(t.album)},
         "audio_quality": str(getattr(t, "audio_quality", "") or ""),
         "explicit":      getattr(t, "explicit", False),
     }
@@ -380,7 +388,7 @@ def _album_dict(a) -> dict:
         "numberOfTracks": getattr(a, 'num_tracks', 0) or 0,
         "duration":       getattr(a, 'duration', 0) or 0,
         "artists":        artists,
-        "coverUrl":       a.image(320) if hasattr(a, 'image') else None,
+        "coverUrl":       _thumbnail(a),
     }
 
 def cmd_favorite_tracks():

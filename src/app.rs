@@ -115,6 +115,8 @@ pub struct ApiTrack {
     pub artist:   String,
     pub album:    String,
     pub duration: u64,
+    pub cover_url: Option<String>,
+    pub audio_quality: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -124,6 +126,7 @@ pub enum RepeatMode { Off, One, #[default] All }
 #[derive(Clone, Default, Serialize)]
 pub struct ApiStatus {
     pub state:         String,
+    pub track_id:      Option<u64>,
     pub title:         Option<String>,
     pub artist:        Option<String>,
     pub album:         Option<String>,
@@ -177,7 +180,6 @@ pub struct App {
     pub cover_image:      Option<DynamicImage>,
     pub cover_proto:      Option<StatefulProtocol>,
     pub picker:           Option<Picker>,
-    pub last_img_area:    Option<(u16, u16)>,
     pub current_track_id:  Option<u64>,
     pub stream_generation: u64,
     pub playback_ended_gen: Option<u64>,
@@ -229,7 +231,6 @@ impl App {
             cover_image:      None,
             cover_proto:      None,
             picker:           None,
-            last_img_area:    None,
             current_track_id: None,
             stream_generation: 0,
             playback_ended_gen: None,
@@ -314,7 +315,6 @@ impl App {
                     codec:       info.codec.clone(),
                     quality:     info.quality.clone(),
                 };
-                let spec = crate::ui::format_audio_spec(info.bit_depth, info.sample_rate, &info.codec);
                 let requested = self.tidal.quality.as_api_str();
                 self.status_msg = if let Some(served) = info.quality.as_deref()
                     && served != requested
@@ -323,7 +323,7 @@ impl App {
                     let got_label = Quality::from_api_str(served).map(|q| q.label()).unwrap_or(served);
                     self.lang.quality_downgraded(req_label, got_label)
                 } else {
-                    format!("▶ {} — {} | {}", track.artist_names(), track.title, spec)
+                    String::new()
                 };
                 self.player.play(&info.url, ti, generation, self.tx());
                 self.loading      = false;
@@ -389,7 +389,6 @@ impl App {
                 self.cover_info    = Some(info);
                 self.cover_image   = Some(image);
                 self.cover_proto   = None;
-                self.last_img_area = None;
             }
             AppEvent::CoverError { generation } => {
                 if generation != self.stream_generation {
@@ -529,8 +528,8 @@ impl App {
                         duration:      api_track.duration,
                         track_number:  None,
                         artists:       vec![Artist { id: 0, name: api_track.artist.clone() }],
-                        album:         Album { id: 0, title: api_track.album.clone() },
-                        audio_quality: None,
+                        album:         Album { id: 0, title: api_track.album, cover_url: api_track.cover_url },
+                        audio_quality: api_track.audio_quality,
                         explicit:      None,
                     };
                     if !self.queue.iter().any(|t| t.id == track.id) {
@@ -1089,6 +1088,7 @@ tokio::spawn(async move {
             )).unwrap_or_default();
         ApiStatus {
             state,
+            track_id:      self.current_track_id,
             title,
             artist,
             album,
@@ -1168,7 +1168,7 @@ mod tests {
             duration: 180,
             track_number: Some(1),
             artists: vec![Artist { id: 1, name: "Artist".to_string() }],
-            album: Album { id: 1, title: "Album".to_string() },
+            album: Album { id: 1, title: "Album".to_string(), cover_url: None },
             audio_quality: Some("LOSSLESS".to_string()),
             explicit: Some(false),
         }

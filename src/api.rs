@@ -198,6 +198,8 @@ async fn handle_just_play(
                 artist:   t.artist_names(),
                 album:    t.album.title.clone(),
                 duration: t.duration,
+                cover_url: t.album.cover_url.clone(),
+                audio_quality: t.audio_quality.clone(),
             };
             send_cmd(&s, ApiCommand::PlayTrack(api_track))
         }
@@ -322,6 +324,34 @@ mod tests {
             tidal_python: "python3".to_string(),
         };
         (build_router(state), rx)
+    }
+
+    #[tokio::test]
+    async fn play_track_accepts_legacy_and_enriched_metadata() {
+        let (app, mut rx) = test_router();
+        let mut track = serde_json::json!({
+            "id": 42, "title": "Low Sun", "artist": "Mira Vale", "album": "Afterlight", "duration": 248
+        });
+        for cover in [None, Some("https://img.example/320.jpg")] {
+            if let Some(url) = cover {
+                track["cover_url"] = url.into();
+                track["audio_quality"] = "LOSSLESS".into();
+            }
+            let request = HttpRequest::builder()
+                .method("POST")
+                .uri("/play-track")
+                .header(header::HOST, "localhost:7837")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(track.to_string()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let AppEvent::ApiCmd(ApiCommand::PlayTrack(received)) = rx.try_recv().unwrap() else {
+                panic!("expected PlayTrack");
+            };
+            assert_eq!(received.cover_url.as_deref(), cover);
+            assert_eq!(received.audio_quality.as_deref(), cover.map(|_| "LOSSLESS"));
+        }
     }
 
     #[tokio::test]

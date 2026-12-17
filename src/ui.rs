@@ -1,49 +1,70 @@
-//use crate::app::{App, InputMode, Tab};
-use crate::app::{App, InputMode, Tab, CollectionView};
+use crate::app::{App, CollectionView, InputMode, RepeatMode, Tab};
 use crate::player::PlayerState;
+use crate::tidal::{Quality, Track};
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{
-        Block, BorderType, Borders, Cell, Clear,
-        Padding, Paragraph, Row, Table, Wrap,
-    },
     Frame,
+    layout::{
+        Constraint::{Fill, Length, Min},
+        Layout, Margin, Rect,
+    },
+    style::{Color, Modifier, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
 };
-//use ratatui_image::{picker::Picker, StatefulImage, Resize};
-use ratatui_image::{StatefulImage, Resize};
+use ratatui_image::{
+    Resize, StatefulImage,
+    picker::{Picker, ProtocolType},
+};
 
-const BG:      Color = Color::Rgb(10, 10, 14);
-const BG2:     Color = Color::Rgb(18, 18, 26);
-const BG3:     Color = Color::Rgb(28, 28, 40);
-const ACCENT:  Color = Color::Rgb(99, 202, 183);
-const ACCENT2: Color = Color::Rgb(180, 110, 255);
-const GOLD:    Color = Color::Rgb(255, 200, 80);
-const TEXT:    Color = Color::Rgb(210, 208, 220);
-const MUTED:   Color = Color::Rgb(110, 108, 130);
-const DIM:     Color = Color::Rgb(60, 58, 80);
-const RED:     Color = Color::Rgb(255, 85, 100);
+const BG: Color = Color::Rgb(13, 20, 25);
+const PANEL: Color = Color::Rgb(20, 30, 37);
+const SELECTED: Color = Color::Rgb(40, 56, 67);
+const ACCENT: Color = Color::Rgb(126, 246, 205);
+const TEXT: Color = Color::Rgb(238, 243, 244);
+const MUTED: Color = Color::Rgb(161, 179, 187);
+const DIM: Color = Color::Rgb(71, 90, 99);
+const RED: Color = Color::Rgb(255, 131, 135);
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
-    f.render_widget(Block::default().style(Style::default().bg(BG)), area);
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(0),
-            Constraint::Length(5),
-            Constraint::Length(1),
-        ])
-        .split(area);
-
-    draw_header(f, app, chunks[0]);
-    draw_body(f, app, chunks[1]);
-    draw_player(f, app, chunks[2]);
-    draw_status(f, app, chunks[3]);
-
+    f.render_widget(Block::default().bg(BG).fg(TEXT), area);
+    let content = area.inner(Margin::new(if area.width >= 96 { 2 } else { 1 }, 0));
+    // Search can be opened from any tab. Escape returns to the previous view.
+    let tab = if app.input_mode == InputMode::Search {
+        Tab::Search
+    } else {
+        app.active_tab.clone()
+    };
+    let sidebar = tab != Tab::Now
+        && app.player.current.is_some()
+        && content.width >= 96
+        && content.height >= 20;
+    let compact_track = !sidebar && tab != Tab::Now && app.player.current.is_some();
+    let footer_height = 4 + u16::from(compact_track);
+    let [header, body, footer] =
+        Layout::vertical([Length(2), Min(1), Length(footer_height)]).areas(content);
+    draw_header(f, app, &tab, header);
+    let body = body.inner(Margin::new(0, u16::from(body.height >= 18)));
+    let list = if sidebar {
+        let [list, panel] = Layout::horizontal([Min(0), Length(body.width / 3)]).areas(body);
+        f.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(Style::new().fg(DIM)),
+            panel,
+        );
+        draw_playing(f, app, panel.inner(Margin::new(2, 0)));
+        list.inner(Margin::new(1, 0))
+    } else {
+        body
+    };
+    match tab {
+        Tab::Search => draw_search_tab(f, app, list),
+        Tab::Queue => draw_track_list(f, app, list, &app.queue, app.lang.strings().queue_title),
+        Tab::Now => draw_playing(f, app, body),
+        Tab::Library => draw_library_tab(f, app, list),
+    }
+    draw_footer(f, app, &tab, footer, compact_track);
     if app.device_code.is_some() {
         draw_login_overlay(f, app, area);
     } else if app.show_help {
@@ -51,509 +72,537 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_header(f: &mut Frame, app: &App, area: Rect) {
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(24),
-            Constraint::Min(0),
-            Constraint::Length(30),
-        ])
-        .split(area);
-
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("◈ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled("TIDAL", Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
-            Span::styled(" TUI", Style::default().fg(MUTED)),
-        ]))
-        .block(Block::default()
-            .borders(Borders::BOTTOM | Borders::RIGHT)
-            .border_style(Style::default().fg(DIM))
-            .padding(Padding::horizontal(1))),
-        cols[0],
-    );
-
+fn draw_header(f: &mut Frame, app: &App, tab: &Tab, area: Rect) {
     let s = app.lang.strings();
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            tab_span(s.tab_search,  Tab::Search,  &app.active_tab),
-            Span::styled("  ", Style::default()),
-            tab_span(s.tab_queue,   Tab::Queue,   &app.active_tab),
-            Span::styled("  ", Style::default()),
-            tab_span(s.tab_now,     Tab::Now,     &app.active_tab),
-            Span::styled("  ", Style::default()),
-            tab_span(s.tab_library, Tab::Library, &app.active_tab),
-        ]))
-        .block(Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(DIM))
-            .padding(Padding::new(1, 0, 1, 0))),
-        cols[1],
-    );
-
-    let auth_icon = if app.authenticated {
-        Span::styled("● ", Style::default().fg(ACCENT))
-    } else {
-        Span::styled("○ ", Style::default().fg(RED))
+    let tabs = [
+        (Tab::Search, s.tab_search),
+        (Tab::Queue, s.tab_queue),
+        (Tab::Now, s.tab_now),
+        (Tab::Library, s.tab_library),
+    ];
+    let full_width: usize = tabs
+        .iter()
+        .map(|(_, label)| Span::raw(*label).width() + 3)
+        .sum();
+    let mut nav = Line::default();
+    if area.width >= 28 {
+        nav.push_span("◆ tuidal   ".fg(ACCENT).bold());
+    }
+    let full = nav.width() + full_width <= area.width as usize;
+    let count = match tab {
+        Tab::Search => app.search_results.len(),
+        Tab::Queue => app.queue.len(),
+        _ => 0,
     };
-    let quality_label = app
-        .player
-        .current
-        .as_ref()
-        .and_then(|t| t.quality.as_deref())
-        .and_then(crate::tidal::Quality::from_api_str)
-        .map(|q| q.label())
-        .unwrap_or_else(|| app.tidal.quality.label());
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(format!("[{}]  ", app.lang.label()), Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD)),
-            auth_icon,
-            Span::styled(quality_label, Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
-        ]))
-        .alignment(Alignment::Right)
-        .block(Block::default()
-            .borders(Borders::BOTTOM | Borders::LEFT)
-            .border_style(Style::default().fg(DIM))
-            .padding(Padding::horizontal(1))),
-        cols[2],
-    );
-}
+    for (id, label) in tabs {
+        if id == *tab {
+            let label = if count > 0 && area.width >= 90 {
+                format!(" {label} ({count}) ")
+            } else {
+                format!(" {label} ")
+            };
+            nav.push_span(label.fg(BG).bg(ACCENT).bold());
+        } else if full {
+            nav.push_span(format!(" {label} ").fg(TEXT));
+        } else {
+            continue;
+        }
+        nav.push_span(" ");
+    }
 
-fn tab_span<'a>(label: &'a str, tab: Tab, active: &Tab) -> Span<'a> {
-    if &tab == active {
-        Span::styled(format!(" {label} "), Style::default().fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD))
+    let quality = match &app.player.current {
+        Some(track) if track.sample_rate > 0 => {
+            format_audio_spec(track.bit_depth, track.sample_rate, &track.codec)
+        }
+        track => track
+            .as_ref()
+            .and_then(|t| t.quality.as_deref())
+            .and_then(Quality::from_api_str)
+            .unwrap_or(app.tidal.quality)
+            .label()
+            .to_owned(),
+    };
+    let auth = if app.authenticated {
+        "● ".fg(ACCENT)
     } else {
-        Span::styled(format!(" {label} "), Style::default().fg(MUTED))
+        "○ ".fg(RED)
+    };
+    let mut info = Line::from(vec![auth, quality.bold()]);
+    let available = (area.width as usize).saturating_sub(nav.width());
+    if available >= info.width() + 6 {
+        info.spans
+            .insert(0, format!("{}   ", app.lang.label()).fg(MUTED));
     }
-}
-
-fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
-    match app.active_tab {
-        Tab::Search => draw_search_tab(f, app, area),
-        Tab::Queue  => draw_queue_tab(f, app, area),
-        Tab::Now    => draw_now_tab(f, app, area),
-        Tab::Library => draw_library_tab(f, app, area),
+    if available >= info.width() {
+        f.render_widget(info.right_aligned(), area);
     }
+    f.render_widget(nav, area);
+    f.render_widget(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::new().fg(DIM)),
+        area,
+    );
 }
 
 fn draw_search_tab(f: &mut Frame, app: &App, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(0)])
-        .split(area);
-
-    let is_searching = app.input_mode == InputMode::Search;
-    let split_byte = app
+    let [field, results] = Layout::vertical([Length(2), Min(0)]).areas(area);
+    let editing = app.input_mode == InputMode::Search;
+    let s = app.lang.strings();
+    let split = app
         .search_input
         .char_indices()
         .nth(app.search_cursor)
-        .map(|(b, _)| b)
-        .unwrap_or(app.search_input.len());
-    let (before_cursor, after_cursor) = app.search_input.split_at(split_byte);
-
+        .map_or(app.search_input.len(), |(byte, _)| byte);
+    let (before, after) = app.search_input.split_at(split);
+    let [prefix, input] = Layout::horizontal([Length(3), Min(0)]).areas(field);
+    let field_style = Style::new().bg(PANEL);
+    f.render_widget(" / ".bg(PANEL).fg(ACCENT).bold(), prefix);
+    let mut query = Line::from(before);
+    let mut scroll = 0;
+    if editing {
+        scroll = (query.width() + 1).saturating_sub(input.width as usize);
+        query.push_span("▎".fg(ACCENT));
+    } else if app.search_input.is_empty() {
+        query.push_span(s.search_placeholder.fg(MUTED));
+    }
+    query.push_span(after);
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("/ ", Style::default()
-                .fg(if is_searching { ACCENT } else { MUTED })
-                .add_modifier(Modifier::BOLD)),
-            Span::styled(before_cursor, Style::default().fg(TEXT)),
-            if is_searching {
-                Span::styled("▎", Style::default().fg(ACCENT).add_modifier(Modifier::SLOW_BLINK))
-            } else { Span::raw("") },
-            Span::styled(after_cursor, Style::default().fg(TEXT)),
-            if app.search_input.is_empty() && !is_searching {
-                Span::styled(app.lang.strings().search_placeholder, Style::default().fg(DIM))
-            } else { Span::raw("") },
-        ]))
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(if is_searching { ACCENT } else { DIM }))
-            .padding(Padding::horizontal(1))),
-        chunks[0],
+        Paragraph::new(query)
+            .style(field_style)
+            .scroll((0, scroll as u16)),
+        Rect {
+            height: field.height.min(1),
+            ..input
+        },
     );
-
-    draw_track_list(f, app, chunks[1], &app.search_results, app.selected, app.lang.strings().search_results_title);
+    draw_track_list(f, app, results, &app.search_results, s.search_results_title);
 }
 
-fn draw_queue_tab(f: &mut Frame, app: &App, area: Rect) {
-    draw_track_list(f, app, area, &app.queue, app.selected, app.lang.strings().queue_title);
+fn playback_icon(app: &App) -> &'static str {
+    match app.player.state {
+        PlayerState::Playing => "▶",
+        PlayerState::Paused => "Ⅱ",
+        PlayerState::Stopped => "■",
+    }
 }
 
-fn draw_now_tab(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_playing(f: &mut Frame, app: &mut App, area: Rect) {
     let s = app.lang.strings();
-    if app.player.current.is_none() {
-        f.render_widget(
-            Paragraph::new(format!("\n\n  {}", s.now_playing_empty))
-                .style(Style::default().fg(MUTED))
-                .block(Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(DIM))
-                    .title(Span::styled(format!(" {} ", s.now_playing_title), Style::default().fg(MUTED)))),
-            area,
+    let Some(track) = &app.player.current else {
+        draw_empty(f, area, s.now_playing_title, s.now_playing_empty);
+        return;
+    };
+    let wide =
+        app.active_tab == Tab::Now && app.input_mode == InputMode::Normal && area.width >= 64;
+    let (art, details) = if wide {
+        let [art, details] = Layout::horizontal([Fill(1), Fill(1)])
+            .spacing(3)
+            .areas(area);
+        (art, details)
+    } else {
+        let [art, details] = Layout::vertical([Min(0), Length(5)]).areas(area);
+        (art, details)
+    };
+    let width = details.width as usize;
+    let title = format!(
+        "{} {}",
+        playback_icon(app),
+        truncate(&track.title, width.saturating_sub(2))
+    );
+    let lines = vec![
+        Line::from(title.fg(ACCENT).bold()),
+        Line::from(truncate(&track.artist, width).bold()),
+        Line::from(truncate(&track.album, width).fg(MUTED)),
+    ];
+    let padding = details.height.saturating_sub(3) / 2;
+    f.render_widget(
+        Paragraph::new(lines),
+        details.inner(Margin::new(0, padding)),
+    );
+    if !art.is_empty() && !app.show_help && app.device_code.is_none() {
+        draw_cover(f, app, art);
+    }
+}
+
+fn draw_cover(f: &mut Frame, app: &mut App, area: Rect) {
+    if let Some(image) = &app.cover_image {
+        let picker = app.picker.get_or_insert_with(|| {
+            // Text-only terminals may not report cell dimensions.
+            let mut picker = Picker::from_fontsize((8, 16));
+            picker.set_protocol_type(ProtocolType::Halfblocks);
+            picker
+        });
+        let protocol = app
+            .cover_proto
+            .get_or_insert_with(|| picker.new_resize_protocol(image.clone()));
+        let (cw, ch) = picker.font_size();
+        // A terminal cell is usually about twice as tall as it is wide.
+        let side = (area.width as u32 * cw as u32).min(area.height as u32 * ch as u32);
+        let width = (side / u32::from(cw.max(1))) as u16;
+        let height = (side / u32::from(ch.max(1))) as u16;
+        let cover = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
         );
+        let widget =
+            StatefulImage::new().resize(Resize::Scale(Some(image::imageops::FilterType::Triangle)));
+        f.render_stateful_widget(widget, cover, protocol);
+    } else {
+        let center = area.inner(Margin::new(0, area.height.saturating_sub(3) / 2));
+        f.render_widget(Block::default().bg(PANEL), area);
+        f.render_widget(
+            Paragraph::new("   ▂ ▅ ▃ ▇ ▄ ▂   \n   ▔ ▀ ▔ ▀ ▀ ▔   ")
+                .fg(ACCENT)
+                .centered(),
+            center,
+        );
+    }
+}
+
+fn draw_empty(f: &mut Frame, area: Rect, title: &str, message: &str) {
+    let lines = vec![
+        Line::from(title.trim().bold()),
+        Line::default(),
+        Line::from(message.trim().fg(MUTED)),
+    ];
+    f.render_widget(
+        Paragraph::new(lines).centered().wrap(Wrap { trim: true }),
+        area.inner(Margin::new(0, area.height.saturating_sub(4) / 2)),
+    );
+}
+
+fn draw_table<'a>(
+    f: &mut Frame,
+    area: Rect,
+    selected: usize,
+    header: Row<'a>,
+    rows: impl IntoIterator<Item = Row<'a>>,
+    widths: &[ratatui::layout::Constraint],
+) {
+    // Limit formatting and allocation to the visible window, even for large libraries.
+    let gap = u16::from(area.height >= 14);
+    let count = area.height.saturating_sub(1 + gap) as usize;
+    if count == 0 {
         return;
     }
-
-    let img_cols = area.height.saturating_sub(2); // aprox cuadrado en celdas
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(img_cols),   // cuadrado
-            Constraint::Min(0),             // resto para info
-        ])
-        .split(area);
-
-    let img_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(DIM))
-        .style(Style::default().bg(BG2));
-    let img_inner = img_block.inner(cols[0]);
-    f.render_widget(img_block, cols[0]);
-
-    // Recrear proto si cambió el área o la imagen
-    let area_size = (img_inner.width, img_inner.height);
-     // Recrear el proto si cambió el área O si no existe
-    // (el picker ya fue creado antes de raw mode, así que es válido)
-    if app.cover_proto.is_none() || app.last_img_area != Some(area_size) {
-        app.last_img_area = Some(area_size);
-        app.cover_proto = None; // descartar el anterior
-
-        if let (Some(picker), Some(img)) = (&app.picker, &app.cover_image) {
-            // Escalar la imagen al tamaño del área ANTES de crear el protocol
-            // Esto evita que ratatui-image tenga que adivinar el tamaño
-            let (cols, rows) = (img_inner.width as u32, img_inner.height as u32);
-            let font_size    = picker.font_size(); // (ancho_px, alto_px) por celda
-            let target_w     = cols * font_size.0 as u32;
-            let target_h     = rows * font_size.1 as u32;
-
-            let scaled = img.resize(
-                target_w,
-                target_h,
-                image::imageops::FilterType::Lanczos3,
-            );
-            app.cover_proto = Some(picker.new_resize_protocol(scaled));
-        }
-    }
-
-    if let Some(ref mut proto) = app.cover_proto {
-        let widget = StatefulImage::new().resize(Resize::Fit(None));
-        f.render_stateful_widget(widget, img_inner, proto);
-    } else {
-        f.render_widget(
-            Paragraph::new(format!("\n\n  {}", app.lang.strings().loading_image))
-                .alignment(Alignment::Center)
-                .style(Style::default().fg(MUTED)),
-            img_inner,
-        );
-    }
-
-    // Info
-    let info_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(DIM))
-        .title(Span::styled(format!(" {} ", s.now_playing_title), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(BG2));
-    let info_inner = info_block.inner(cols[1]);
-    f.render_widget(info_block, cols[1]);
-
-    if let Some(ref track) = app.player.current {
-        let max_w = (info_inner.width as usize).saturating_sub(4);
-        let progress  = app.player.progress();
-        let bar_width = info_inner.width.saturating_sub(14) as usize;
-        let filled    = (progress * bar_width as f64) as usize;
-        let rest      = bar_width.saturating_sub(filled);
-        let duration_str = format!("{}:{:02}", track.duration / 60, track.duration % 60);
-
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(Span::styled(format!("  {}", truncate(&track.title, max_w)), Style::default().fg(TEXT).add_modifier(Modifier::BOLD))),
-                Line::from(""),
-                Line::from(Span::styled(format!("  {}", truncate(&track.artist, max_w)), Style::default().fg(ACCENT))),
-                Line::from(Span::styled(format!("  {}", truncate(&track.album, max_w)), Style::default().fg(MUTED))),
-                Line::from(""),
-                Line::from(Span::styled(
-                    format!("  {}", format_audio_spec(track.bit_depth, track.sample_rate, &track.codec)),
-                    Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
-                )),
-                Line::from(""),
-                Line::from(""),
-                Line::from(vec![
-                    Span::styled(format!("  {} ", app.player.elapsed_str()), Style::default().fg(MUTED)),
-                    Span::styled("━".repeat(filled), Style::default().fg(ACCENT)),
-                    Span::styled("╌".repeat(rest),   Style::default().fg(DIM)),
-                    Span::styled(format!(" {duration_str}"), Style::default().fg(MUTED)),
-                ]),
-            ]),
-            info_inner,
-        );
-    }
+    let offset = (selected + 1).saturating_sub(count);
+    let visible = rows.into_iter().skip(offset).take(count);
+    let table = Table::new(visible, widths.iter().copied())
+        .column_spacing(2)
+        .header(header.fg(MUTED).bold().bottom_margin(gap))
+        .highlight_symbol("› ")
+        .row_highlight_style(Style::new().bg(SELECTED).bold());
+    let mut state = TableState::default().with_selected(Some(selected - offset));
+    f.render_stateful_widget(table, area, &mut state);
 }
 
-fn draw_track_list(
-    f: &mut Frame,
-    app: &App,
-    area: Rect,
-    tracks: &[crate::tidal::Track],
-    selected: usize,
-    title: &str,
-) {
+fn draw_track_list(f: &mut Frame, app: &App, area: Rect, tracks: &[Track], title: &str) {
     let s = app.lang.strings();
     if tracks.is_empty() {
-        let msg = if app.loading { s.loading }
-            else if !app.authenticated { s.not_authenticated }
-            else { s.no_results_hint };
-        f.render_widget(
-            Paragraph::new(msg)
-                .style(Style::default().fg(MUTED))
-                .block(Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(DIM))
-                    .title(Span::styled(format!(" {title} "), Style::default().fg(MUTED)))
-                    .padding(Padding::new(1, 1, 1, 0))),
-            area,
-        );
+        let msg = if app.loading {
+            s.loading
+        } else if !app.authenticated {
+            s.not_authenticated
+        } else {
+            s.no_results_hint
+        };
+        draw_empty(f, area, title, msg);
         return;
     }
+    let queue = app.active_tab == Tab::Queue && app.input_mode == InputMode::Normal;
+    let selected = if queue || app.active_tab == Tab::Search {
+        app.selected
+    } else {
+        0
+    };
+    let show_album = area.width >= 90;
+    let show_artist = area.width >= 36;
+    let mut widths = vec![Length(6), Fill(5)];
+    let mut header = vec![
+        Cell::from(Line::from("#").right_aligned()),
+        Cell::from(s.col_title.trim()),
+    ];
+    if show_artist {
+        widths.push(Fill(4));
+        header.push(Cell::from(s.col_artist));
+    }
+    if show_album {
+        widths.push(Fill(4));
+        header.push(Cell::from(s.col_album));
+    }
+    widths.push(Length(6));
+    header.push(Cell::from(Line::from(s.col_duration).right_aligned()));
 
-    let now_playing_id = app.queue_index.and_then(|i| app.queue.get(i)).map(|t| t.id);
-
-    let rows: Vec<Row> = tracks.iter().enumerate().map(|(i, t)| {
-        let is_selected    = i == selected;
-        let is_now_playing = Some(t.id) == now_playing_id;
-        let row_bg = if is_selected { BG3 } else if i % 2 == 0 { BG } else { BG2 };
-
-        Row::new(vec![
-            Cell::from(Span::styled(format!("{:>3}", i + 1), Style::default().fg(MUTED))),
-            Cell::from(Line::from(vec![
-                if is_now_playing {
-                    Span::styled("▶ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-                } else {
-                    Span::styled("  ", Style::default())
-                },
-                Span::styled(format!("{} ", t.quality_icon()), Style::default().fg(
-                    match t.audio_quality.as_deref() {
-                        Some("HI_RES_LOSSLESS") => GOLD,
-                        Some("LOSSLESS")        => ACCENT,
-                        _                       => MUTED,
-                    }
-                )),
-                Span::styled(
-                    truncate(&t.title, 36),
-                    Style::default()
-                        .fg(if is_now_playing { ACCENT } else { TEXT })
-                        .add_modifier(if is_now_playing { Modifier::BOLD } else { Modifier::empty() }),
-                ),
-            ])),
-            Cell::from(Span::styled(truncate(&t.artist_names(), 24), Style::default().fg(MUTED))),
-            Cell::from(Span::styled(truncate(&t.album.title, 22), Style::default().fg(DIM))),
-            Cell::from(Span::styled(t.duration_str(), Style::default().fg(MUTED))),
-        ])
-        .style(Style::default().bg(row_bg))
-        .height(1)
-    }).collect();
-
-    let header = Row::new(vec![
-        Cell::from(Span::styled("  #",           Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_title,     Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_artist,    Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_album,     Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_duration,  Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-    ]).style(Style::default().bg(BG2)).height(1);
-
-    let mut state = ratatui::widgets::TableState::default();
-    state.select(Some(selected));
-    f.render_stateful_widget(
-        Table::new(rows, [
-            Constraint::Length(4),
-            Constraint::Min(30),
-            Constraint::Length(24),
-            Constraint::Length(22),
-            Constraint::Length(6),
-        ])
-        .header(header)
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(DIM))
-            .title(Span::styled(
-                format!(" {title} ({}) ", tracks.len()),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ))
-            .padding(Padding::ZERO))
-        .row_highlight_style(Style::default().bg(BG3))
-        .highlight_symbol("  "),
-        area,
-        &mut state,
-    );
+    let rows = tracks.iter().enumerate().map(|(i, track)| {
+        let current = app.player.state != PlayerState::Stopped
+            && app.current_track_id == Some(track.id)
+            && (!queue || app.queue_index == Some(i));
+        let marker = if current {
+            playback_icon(app).fg(ACCENT)
+        } else if i == selected && track.audio_quality.is_some() {
+            track.quality_icon().fg(MUTED)
+        } else {
+            Span::raw(" ")
+        };
+        let index = Line::from(vec![marker, Span::raw(format!(" {:>4}", i + 1))]);
+        let mut cells = vec![Cell::from(index), Cell::from(track.title.as_str())];
+        if show_artist {
+            cells.push(Cell::from(track.artist_names()));
+        }
+        if show_album {
+            cells.push(Cell::from(track.album.title.as_str()));
+        }
+        cells.push(Cell::from(Line::from(track.duration_str()).right_aligned()));
+        let row = Row::new(cells);
+        if current { row.fg(ACCENT).bold() } else { row }
+    });
+    draw_table(f, area, selected, Row::new(header), rows, &widths);
 }
 
-fn draw_player(f: &mut Frame, app: &App, area: Rect) {
+fn draw_library_tab(f: &mut Frame, app: &App, area: Rect) {
+    let s = app.lang.strings();
+    let albums = app.collection_view == CollectionView::Albums;
+    if app.current_list_len() == 0 {
+        let (title, message) = if albums {
+            (
+                s.fav_albums_title,
+                if app.loading {
+                    s.loading
+                } else {
+                    s.fav_albums_empty
+                },
+            )
+        } else {
+            (
+                s.library_title,
+                if app.loading {
+                    s.library_loading
+                } else {
+                    s.library_hint
+                },
+            )
+        };
+        draw_empty(f, area, title, message);
+        return;
+    }
+    let [heading, list] = Layout::vertical([Length(2), Min(0)]).areas(area);
+    let title = if albums {
+        app.lang.fav_albums_title_with_count(app.fav_albums.len())
+    } else {
+        app.lang
+            .library_title_with_counts(app.playlists.len(), app.mixes.len())
+    };
+    f.render_widget(title.trim().fg(ACCENT).bold(), heading);
+    if albums {
+        let rows = app.fav_albums.iter().map(|album| {
+            Row::new([
+                Cell::from(album.title.as_str()),
+                Cell::from(album.artist_names()),
+                Cell::from(app.lang.tracks_count(album.number_of_tracks)).fg(MUTED),
+            ])
+        });
+        draw_table(
+            f,
+            list,
+            app.fav_album_selected,
+            Row::new([s.col_album, s.col_artist, s.col_tracks]),
+            rows,
+            &[Fill(5), Fill(4), Length(12)],
+        );
+    } else {
+        let playlists = app.playlists.iter().map(|playlist| {
+            Row::new([
+                Cell::from(playlist.title.as_str()),
+                Cell::from(app.lang.tracks_count(playlist.number_of_tracks)).fg(MUTED),
+                Cell::from("Playlist"),
+            ])
+        });
+        let mixes = app.mixes.iter().map(|mix| {
+            Row::new([
+                Cell::from(mix.title.as_str()),
+                Cell::from(mix.sub_title.as_deref().unwrap_or("")).fg(MUTED),
+                Cell::from("Mix").fg(ACCENT),
+            ])
+        });
+        draw_table(
+            f,
+            list,
+            app.library_selected,
+            Row::new([s.col_name, s.col_info, s.col_type]),
+            playlists.chain(mixes),
+            &[Fill(5), Fill(4), Length(8)],
+        );
+    }
+}
+
+fn draw_footer(f: &mut Frame, app: &App, tab: &Tab, area: Rect, compact_track: bool) {
+    let [metadata, status, progress, rule, hints] = Layout::vertical([
+        Length(u16::from(compact_track)),
+        Length(1),
+        Length(1),
+        Length(1),
+        Length(1),
+    ])
+    .areas(area);
+    if compact_track && let Some(track) = &app.player.current {
+        let line = Line::from(vec![
+            format!("{} ", playback_icon(app)).fg(ACCENT),
+            track.title.as_str().bold(),
+            format!("  —  {}", track.artist).fg(MUTED),
+        ]);
+        f.render_widget(line, metadata);
+    }
+    if !app.status_msg.is_empty() {
+        let color = if app.status_msg.starts_with('✗') {
+            RED
+        } else if app.loading {
+            ACCENT
+        } else {
+            MUTED
+        };
+        f.render_widget(app.status_msg.as_str().fg(color), status);
+    }
+    if let Some(track) = &app.player.current {
+        let elapsed = format!("{}  ", app.player.elapsed_str());
+        let duration = format!("  {}:{:02}", track.duration / 60, track.duration % 60);
+        let width = (progress.width as usize).saturating_sub(elapsed.len() + duration.len());
+        let filled = (app.player.progress() * width as f64).round() as usize;
+        f.render_widget(
+            Line::from(vec![
+                elapsed.bold(),
+                "━".repeat(filled).fg(ACCENT),
+                "━".repeat(width - filled).fg(DIM),
+                duration.bold(),
+            ]),
+            progress,
+        );
+    } else {
+        f.render_widget(app.lang.strings().player_stopped.fg(MUTED), progress);
+    }
     f.render_widget(
         Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(DIM))
-            .style(Style::default().bg(BG2)),
-        area,
+            .borders(Borders::TOP)
+            .border_style(Style::new().fg(DIM)),
+        rule,
     );
+    draw_hints(f, app, tab, hints);
+}
 
-    let inner = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
-        .split(area);
-
-    let (state_icon, state_color) = match app.player.state {
-        PlayerState::Playing => ("▶", ACCENT),
-        PlayerState::Paused  => ("⏸", GOLD),
-        PlayerState::Stopped => ("■", MUTED),
-    };
-
-    let shuffle_span = if app.shuffle {
-        Span::styled(" [⇄]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled(" [⇄]", Style::default().fg(DIM))
-    };
-    let (repeat_text, repeat_color) = match app.repeat {
-        crate::app::RepeatMode::All => (" [↻all]", ACCENT2),
-        crate::app::RepeatMode::One => (" [↻1]", GOLD),
-        crate::app::RepeatMode::Off => (" [↻off]", DIM),
-    };
-    let repeat_span = Span::styled(repeat_text, Style::default().fg(repeat_color));
-
-    f.render_widget(
-        Paragraph::new(if let Some(info) = &app.player.current {
-            Line::from(vec![
-                Span::styled(format!(" {state_icon} "), Style::default().fg(state_color).add_modifier(Modifier::BOLD)),
-                Span::styled(truncate(&info.title, 30), Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
-                Span::styled("  —  ", Style::default().fg(DIM)),
-                Span::styled(truncate(&info.artist, 24), Style::default().fg(MUTED)),
-                Span::styled("   ", Style::default()),
-                Span::styled(
-                    format_audio_spec(info.bit_depth, info.sample_rate, &info.codec),
-                    Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("   {}  vol {}%", app.player.elapsed_str(), app.player.volume), Style::default().fg(MUTED)),
-                shuffle_span,
-                repeat_span,
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled(format!(" {state_icon} "), Style::default().fg(MUTED)),
-                Span::styled(app.lang.strings().player_stopped, Style::default().fg(DIM)),
-                shuffle_span,
-                repeat_span,
-            ])
-        }),
-        inner[0],
-    );
-
-    let progress     = app.player.progress();
-    let duration_str = app.player.current.as_ref()
-        .map(|t| format!("{}:{:02}", t.duration / 60, t.duration % 60))
-        .unwrap_or_else(|| "0:00".to_string());
-    let bar_width = inner[1].width.saturating_sub(12) as usize;
-    let filled    = (progress * bar_width as f64) as usize;
-    let rest      = bar_width.saturating_sub(filled);
-
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(format!("{}  ", app.player.elapsed_str()), Style::default().fg(MUTED)),
-            Span::styled("━".repeat(filled), Style::default().fg(ACCENT)),
-            Span::styled("╌".repeat(rest),   Style::default().fg(DIM)),
-            Span::styled(format!("  {duration_str}"), Style::default().fg(MUTED)),
-        ])),
-        inner[1],
-    );
-
+fn draw_hints(f: &mut Frame, app: &App, tab: &Tab, area: Rect) {
     let s = app.lang.strings();
-    let mut hints = match app.active_tab {
-        Tab::Library => vec![
-            hint_key("Enter", s.hint_play),
-            hint_key("p",     s.hint_prev),
-            hint_key("n",     s.hint_new_releases),
-            hint_key("i",     s.hint_library),
-            hint_key("F",     s.hint_fav_tracks),
-            hint_key("A",     s.hint_fav_albums),
-        ],
-        Tab::Now => vec![
-            hint_key("Space", s.hint_pause),
-            hint_key("n/p",   s.hint_next_prev),
-            hint_key("←/→",   s.hint_seek),
-            hint_key("+/-",   s.hint_volume),
-            hint_key("Tab",   s.hint_view),
-        ],
-        Tab::Search | Tab::Queue => vec![
-            hint_key("Enter", s.hint_play),
-            hint_key("Space", s.hint_pause),
-            hint_key("n/p",   s.hint_next_prev),
-            hint_key("r",     s.hint_radio),
-            hint_key("Tab",   s.hint_view),
-        ],
+    let mut controls = Line::default();
+    if area.width >= 48 {
+        let shuffle = if app.shuffle { ACCENT } else { MUTED };
+        controls.push_span("⇄  ".fg(shuffle));
+        controls.push_span(match app.repeat {
+            RepeatMode::All => "↻  ".fg(ACCENT),
+            RepeatMode::One => "↻1  ".fg(ACCENT),
+            RepeatMode::Off => "↻  ".fg(MUTED),
+        });
+    }
+    controls.push_span("Vol ".fg(ACCENT));
+    controls.push_span(format!("{}%", app.player.volume).bold());
+    let available = (area.width as usize).saturating_sub(controls.width() + 2);
+    f.render_widget(controls.right_aligned(), area);
+
+    let mut hints = Line::default();
+    let editing = app.input_mode == InputMode::Search;
+    let pause = if app.player.state == PlayerState::Paused {
+        s.hint_play
+    } else {
+        s.hint_pause
     };
-    hints.push(hint_key("?", s.hint_help));
-
-    f.render_widget(
-        Paragraph::new(Line::from(hints)),
-        inner[2],
-    );
-}
-
-fn hint_key<'a>(key: &'a str, desc: &'a str) -> Span<'a> {
-    Span::styled(format!("  [{key}]{desc}"), Style::default().fg(DIM))
-}
-
-fn draw_status(f: &mut Frame, app: &App, area: Rect) {
-    let (icon, color) = if app.loading { ("◌", GOLD) }
-        else if app.status_msg.starts_with("✓") || app.status_msg.starts_with("▶") { ("●", ACCENT) }
-        else if app.status_msg.starts_with("✗") { ("●", RED) }
-        else { ("○", MUTED) };
-
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(format!(" {icon} "), Style::default().fg(color)),
-            Span::styled(app.status_msg.as_str(), Style::default().fg(TEXT)),
-        ])).style(Style::default().bg(BG)),
-        area,
-    );
+    let actions: &[(&str, &str)] = if editing {
+        &[("Enter", s.tab_search), ("Esc", s.hint_cancel)]
+    } else {
+        match tab {
+            Tab::Library => &[
+                ("i", s.hint_library),
+                ("F", s.hint_fav_tracks),
+                ("A", s.hint_fav_albums),
+                ("n", s.hint_new_releases),
+                ("Tab", s.hint_view),
+            ],
+            Tab::Now => &[
+                ("Space", pause),
+                ("n/p", s.hint_next_prev),
+                ("←/→", s.hint_seek),
+                ("Tab", s.hint_view),
+            ],
+            Tab::Search | Tab::Queue => &[
+                ("Enter", s.hint_play),
+                ("Space", pause),
+                ("n/p", s.hint_next_prev),
+                ("/", s.tab_search),
+                ("Tab", s.hint_view),
+            ],
+        }
+    };
+    let help = Line::from(vec!["? ".fg(ACCENT).bold(), s.hint_help.fg(TEXT)]);
+    let limit = if editing {
+        available
+    } else {
+        available.saturating_sub(help.width())
+    };
+    for (key, desc) in actions {
+        let key = format!("{key} ").fg(ACCENT).bold();
+        let label = format!("{desc}   ").fg(TEXT);
+        if hints.width() + key.width() + label.width() <= limit {
+            hints.push_span(key);
+            hints.push_span(label);
+        }
+    }
+    if !editing && help.width() <= available {
+        hints.spans.extend(help.spans);
+    }
+    f.render_widget(hints, area);
 }
 
 fn draw_login_overlay(f: &mut Frame, app: &App, area: Rect) {
-    let popup = centered_rect(60, 12, area);
+    let popup = centered_rect(64, 12, area);
     f.render_widget(Clear, popup);
 
     let user_code = app.user_code.as_deref().unwrap_or("...");
-    let auth_url  = app.auth_url.as_deref().unwrap_or("...");
+    let auth_url = app.auth_url.as_deref().unwrap_or("...");
     let s = app.lang.strings();
 
     f.render_widget(
         Paragraph::new(vec![
             Line::from(""),
-            Line::from(Span::styled(s.login_title_text, Style::default().fg(TEXT).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(
+                s.login_title_text,
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            )),
             Line::from(""),
             Line::from(Span::styled(s.login_open_url, Style::default().fg(MUTED))),
-            Line::from(Span::styled(format!("     {auth_url}"), Style::default().fg(ACCENT))),
+            Line::from(Span::styled(
+                format!("     {auth_url}"),
+                Style::default().fg(ACCENT),
+            )),
             Line::from(""),
             Line::from(vec![
                 Span::styled(s.login_code_prefix, Style::default().fg(MUTED)),
-                Span::styled(user_code, Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    user_code,
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
             ]),
             Line::from(""),
-            Line::from(Span::styled(s.login_waiting, Style::default().fg(DIM))),
+            Line::from(Span::styled(s.login_waiting, Style::default().fg(MUTED))),
         ])
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Double)
-            .border_style(Style::default().fg(ACCENT))
-            .title(Span::styled(s.login_overlay_title, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
-            .style(Style::default().bg(BG2)))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(ACCENT))
+                .title(Span::styled(
+                    s.login_overlay_title,
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ))
+                .style(Style::default().bg(PANEL)),
+        )
         .wrap(Wrap { trim: false }),
         popup,
     );
@@ -561,201 +610,51 @@ fn draw_login_overlay(f: &mut Frame, app: &App, area: Rect) {
 
 fn help_row<'a>(k1: &'a str, d1: &'a str, k2: &'a str, d2: &'a str) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!("  {k1:<8}"), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("  {k1:<8}"),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(format!("{d1:<18}"), Style::default().fg(TEXT)),
-        Span::styled(format!("{k2:<8}"), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{k2:<8}"),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(d2, Style::default().fg(TEXT)),
     ])
 }
 
 fn draw_help_overlay(f: &mut Frame, app: &App, area: Rect) {
-    let popup = centered_rect(72, 16, area);
+    let popup = centered_rect(62, 14, area);
     f.render_widget(Clear, popup);
     let s = app.lang.strings();
 
     f.render_widget(
         Paragraph::new(vec![
             Line::from(""),
-            help_row("/ , s", s.tab_search,       "i",     s.hint_library),
-            help_row("Enter", s.hint_play,        "F",     s.hint_fav_tracks),
-            help_row("Space", s.hint_pause,       "A",     s.hint_fav_albums),
-            help_row("n / >", s.hint_next_prev,   "N",     s.hint_new_releases),
-            help_row("p",     s.hint_prev,        "r",     s.hint_radio),
-            help_row("← / →", s.hint_seek,        "z",     s.hint_shuffle),
-            help_row("+ / -", s.hint_volume,      "c",     s.hint_repeat),
-            help_row("Tab",   s.hint_view,        "`",     s.hint_lang),
-            help_row("1/2/3", s.hint_quality,     "L",     "Login"),
-            help_row("?",     s.hint_help,        "q",     s.hint_quit),
+            help_row("/ , s", s.tab_search, "i", s.hint_library),
+            help_row("Enter", s.hint_play, "F", s.hint_fav_tracks),
+            help_row("Space", s.hint_pause, "A", s.hint_fav_albums),
+            help_row("n / >", s.hint_next_prev, "N", s.hint_new_releases),
+            help_row("p", s.hint_prev, "r", s.hint_radio),
+            help_row("← / →", s.hint_seek, "z", s.hint_shuffle),
+            help_row("+ / -", s.hint_volume, "c", s.hint_repeat),
+            help_row("Tab", s.hint_view, "`", s.hint_lang),
+            help_row("1/2/3", s.hint_quality, "L", "Login"),
+            help_row("?", s.hint_help, "q", s.hint_quit),
             Line::from(""),
         ])
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Double)
-            .border_style(Style::default().fg(ACCENT))
-            .title(Span::styled(format!(" {} ", s.help_title), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
-            .style(Style::default().bg(BG2)))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(ACCENT))
+                .title(Span::styled(
+                    format!(" {} ", s.help_title),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ))
+                .style(Style::default().bg(PANEL)),
+        )
         .wrap(Wrap { trim: false }),
         popup,
-    );
-}
-
-fn draw_library_tab(f: &mut Frame, app: &App, area: Rect) {
-    // Si estamos en vista de álbumes favoritos
-    //if app.collection_view == app::CollectionView::Albums {
-    if app.collection_view == CollectionView::Albums {
-        draw_fav_albums(f, app, area);
-        return;
-    }
-    let s = app.lang.strings();
-    let total = app.playlists.len() + app.mixes.len();
-    if total == 0 {
-        f.render_widget(
-            Paragraph::new(if app.loading { s.library_loading } else { s.library_hint })
-            .style(Style::default().fg(MUTED))
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(DIM))
-                .title(Span::styled(format!(" {} ", s.library_title), Style::default().fg(MUTED)))),
-            area,
-        );
-        return;
-    }
-
-    let items: Vec<Row> = app.playlists.iter().enumerate()
-        .map(|(i, p)| {
-            let is_sel = i == app.library_selected;
-            Row::new(vec![
-                Cell::from(Span::styled("≡ ", Style::default().fg(ACCENT2))),
-                Cell::from(Span::styled(
-                    truncate(&p.title, 40),
-                    Style::default().fg(if is_sel { ACCENT } else { TEXT })
-                        .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
-                )),
-                Cell::from(Span::styled(
-                    app.lang.tracks_count(p.number_of_tracks),
-                    Style::default().fg(MUTED),
-                )),
-                Cell::from(Span::styled("Playlist", Style::default().fg(DIM))),
-            ])
-            .style(Style::default().bg(if is_sel { BG3 } else if i % 2 == 0 { BG } else { BG2 }))
-        })
-        .chain(app.mixes.iter().enumerate().map(|(i, m)| {
-            let idx    = app.playlists.len() + i;
-            let is_sel = idx == app.library_selected;
-            Row::new(vec![
-                Cell::from(Span::styled("⊛ ", Style::default().fg(GOLD))),
-                Cell::from(Span::styled(
-                    truncate(&m.title, 40),
-                    Style::default().fg(if is_sel { GOLD } else { TEXT })
-                        .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
-                )),
-                Cell::from(Span::styled(
-                    m.sub_title.as_deref().unwrap_or("").to_string(),
-                    Style::default().fg(MUTED),
-                )),
-                Cell::from(Span::styled("Mix", Style::default().fg(GOLD))),
-            ])
-            .style(Style::default().bg(if is_sel { BG3 } else if i % 2 == 0 { BG } else { BG2 }))
-        }))
-        .collect();
-
-    let header = Row::new(vec![
-        Cell::from(""),
-        Cell::from(Span::styled(s.col_name, Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_info, Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_type, Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-    ]).style(Style::default().bg(BG2));
-
-    let mut state = ratatui::widgets::TableState::default();
-    state.select(Some(app.library_selected));
-
-    f.render_stateful_widget(
-        Table::new(items, [
-            Constraint::Length(3),
-            Constraint::Min(30),
-            Constraint::Length(20),
-            Constraint::Length(10),
-        ])
-        .header(header)
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(DIM))
-            .title(Span::styled(
-                app.lang.library_title_with_counts(app.playlists.len(), app.mixes.len()),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            )))
-        .row_highlight_style(Style::default().bg(BG3)),
-        area,
-        &mut state,
-    );
-}
-
-fn draw_fav_albums(f: &mut Frame, app: &App, area: Rect) {
-    let s = app.lang.strings();
-    if app.fav_albums.is_empty() {
-        f.render_widget(
-            Paragraph::new(if app.loading { s.loading } else { s.fav_albums_empty })
-                .style(Style::default().fg(MUTED))
-                .block(Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(DIM))
-                    .title(Span::styled(format!(" {} ", s.fav_albums_title), Style::default().fg(MUTED)))),
-            area,
-        );
-        return;
-    }
-
-    let rows: Vec<Row> = app.fav_albums.iter().enumerate().map(|(i, a)| {
-        let is_sel = i == app.fav_album_selected;
-        Row::new(vec![
-            Cell::from(Span::styled("◆ ", Style::default().fg(ACCENT))),
-            Cell::from(Span::styled(
-                truncate(&a.title, 40),
-                Style::default()
-                    .fg(if is_sel { ACCENT } else { TEXT })
-                    .add_modifier(if is_sel { Modifier::BOLD } else { Modifier::empty() }),
-            )),
-            Cell::from(Span::styled(truncate(&a.artist_names(), 28), Style::default().fg(MUTED))),
-            Cell::from(Span::styled(
-                app.lang.tracks_count(a.number_of_tracks),
-                Style::default().fg(DIM),
-            )),
-        ])
-        .style(Style::default().bg(if is_sel { BG3 } else if i % 2 == 0 { BG } else { BG2 }))
-    }).collect();
-
-    let header = Row::new(vec![
-        Cell::from(""),
-        Cell::from(Span::styled(s.col_album,  Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_artist, Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-        Cell::from(Span::styled(s.col_tracks, Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD))),
-    ]).style(Style::default().bg(BG2));
-
-    let mut state = ratatui::widgets::TableState::default();
-    state.select(Some(app.fav_album_selected));
-
-    f.render_stateful_widget(
-        Table::new(rows, [
-            Constraint::Length(3),
-            Constraint::Min(30),
-            Constraint::Length(28),
-            Constraint::Length(10),
-        ])
-        .header(header)
-        .block(Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(DIM))
-            .title(Span::styled(
-                app.lang.fav_albums_title_with_count(app.fav_albums.len()),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            )))
-        .row_highlight_style(Style::default().bg(BG3)),
-        area,
-        &mut state,
     );
 }
 
@@ -777,20 +676,124 @@ fn truncate(s: &str, max: usize) -> String {
         return String::new();
     }
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max { s.to_string() }
-    else { format!("{}…", chars[..max - 1].iter().collect::<String>()) }
+    if chars.len() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", chars[..max - 1].iter().collect::<String>())
+    }
 }
 
-fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
-    let popup_width = area.width * percent_x / 100;
-    let popup_x     = (area.width.saturating_sub(popup_width)) / 2;
-    let popup_y     = (area.height.saturating_sub(height)) / 2;
-    Rect::new(popup_x, popup_y, popup_width, height)
+fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+    area.inner(Margin::new(
+        area.width.saturating_sub(width) / 2,
+        area.height.saturating_sub(height) / 2,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
+    use crate::player::TrackInfo;
+    use crate::tidal::{Album, Artist};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn queue_separates_selection_from_playback_and_collapses_cover_on_resize() {
+        let mut app = App::new();
+        app.lang = Lang::En;
+        app.authenticated = true;
+        app.active_tab = Tab::Queue;
+        let track = Track {
+            id: 1,
+            title: "Low Sun".into(),
+            duration: 248,
+            track_number: None,
+            artists: vec![Artist {
+                id: 1,
+                name: "Mira Vale".into(),
+            }],
+            album: Album {
+                id: 1,
+                title: "Afterlight".into(),
+                cover_url: None,
+            },
+            audio_quality: None,
+            explicit: None,
+        };
+        app.queue = vec![
+            track.clone(),
+            Track {
+                title: "Drift".into(),
+                id: 2,
+                ..track.clone()
+            },
+        ];
+        app.selected = 1;
+        app.queue_index = Some(0);
+        app.current_track_id = Some(track.id);
+        app.player.state = PlayerState::Playing;
+        app.player.current = Some(TrackInfo {
+            artist: track.artist_names(),
+            title: track.title,
+            album: track.album.title,
+            duration: track.duration,
+            bit_depth: Some(24),
+            sample_rate: 96000,
+            codec: "flac".into(),
+            quality: None,
+        });
+        app.cover_image = Some(image::DynamicImage::new_rgb8(64, 64));
+        let wide = render(&mut app, 120, 26);
+        assert!(
+            wide.lines()
+                .any(|row| row.trim_start().starts_with("▶") && row.contains("Low Sun"))
+        );
+        assert!(
+            wide.lines()
+                .any(|row| row.contains("›") && row.contains("Drift"))
+        );
+        assert!(wide.contains("│") && wide.contains("Afterlight"));
+        assert!(app.cover_proto.is_some());
+        assert_eq!(
+            app.picker.unwrap().protocol_type(),
+            ProtocolType::Halfblocks
+        );
+        let narrow = render(&mut app, 60, 16);
+        assert!(!narrow.contains("│"));
+        assert!(narrow.contains("▶ Low Sun  —  Mira Vale"));
+        assert!(narrow.contains("Drift"));
+        app.active_tab = Tab::Now;
+        let now = render(&mut app, 100, 24);
+        assert_eq!(now.matches("4:08").count(), 1);
+    }
+
+    #[test]
+    fn search_from_other_tabs_keeps_cursor_visible() {
+        let mut app = App::new();
+        app.active_tab = Tab::Library;
+        app.input_mode = InputMode::Search;
+        app.search_input = "星".repeat(60);
+        app.search_end();
+        for lang in [Lang::En, Lang::Ro, Lang::Es, Lang::De] {
+            app.lang = lang;
+            let screen = render(&mut app, 48, 14);
+            assert!(screen.contains("▎"));
+            assert!(screen.contains(lang.strings().tab_search));
+        }
+    }
 
     #[test]
     fn truncate_handles_multibyte_and_boundaries() {
@@ -803,8 +806,14 @@ mod tests {
 
     #[test]
     fn format_audio_spec_handles_optional_bit_depth_and_fractional_khz() {
-        assert_eq!(format_audio_spec(Some(24), 96000, "flac"), "24bit/96kHz FLAC");
-        assert_eq!(format_audio_spec(Some(16), 44100, "flac"), "16bit/44.1kHz FLAC");
+        assert_eq!(
+            format_audio_spec(Some(24), 96000, "flac"),
+            "24bit/96kHz FLAC"
+        );
+        assert_eq!(
+            format_audio_spec(Some(16), 44100, "flac"),
+            "16bit/44.1kHz FLAC"
+        );
         assert_eq!(format_audio_spec(None, 44100, "aac"), "44.1kHz AAC");
     }
 }
