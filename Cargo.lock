@@ -2594,6 +2594,7 @@ dependencies = [
  "core-foundation 0.9.4",
  "crossterm",
  "dirs",
+ "http-body-util",
  "image",
  "open",
  "ratatui",
@@ -2603,6 +2604,7 @@ dependencies = [
  "serde_json",
  "souvlaki",
  "tokio",
+ "tower",
 ]
 
 [[package]]

@@ -234,7 +234,7 @@ Tuidal automatically hosts a local REST API on port `7837` that allows you to in
 - `POST http://localhost:7837/volume-up` / `volume-down` - Adjusts the volume incrementally.
 - `POST http://localhost:7837/seek-forward` / `seek-backward` - Seeks through the current track.
 
-*(Check out `src/api.rs` for all the available routes, including search, queue management, and library access).*
+*(Check out `src/api.rs` for all the available routes, including search, queue management, and library access. Requests with non-localhost `Host`, any `Origin`, or non-`none` `Sec-Fetch-Site` headers are rejected with `403 Forbidden` to prevent browser CSRF/DNS rebinding.)*
 
 ---
 

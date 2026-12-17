@@ -18,3 +18,7 @@ open = "5"
 axum  = "0.8"
 souvlaki = "0.8"
 core-foundation = "0.9"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -1,7 +1,8 @@
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::Json,
+    extract::{Path, Query, Request, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Json, Response},
     routing::{get, post},
     Router,
 };
@@ -38,6 +39,58 @@ fn log(msg: &str) {
     crate::log::log_debug("api", msg);
 }
 
+async fn reject_browser_cross_origin(req: Request, next: Next) -> Response {
+    let host_ok = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| h == "127.0.0.1:7837" || h == "localhost:7837");
+    if !host_ok {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    if req.headers().contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    if let Some(sfs) = req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok())
+        && sfs != "none"
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    next.run(req).await
+}
+
+fn build_router(state: ApiState) -> Router {
+    Router::new()
+        .route("/status",                  get(handle_status))
+        .route("/play-pause",              post(handle_play_pause))
+        .route("/next",                    post(handle_next))
+        .route("/previous",                post(handle_previous))
+        .route("/volume-up",               post(handle_volume_up))
+        .route("/volume-down",             post(handle_volume_down))
+        .route("/volume",                  post(handle_volume_set))
+        .route("/seek-forward",            post(handle_seek_forward))
+        .route("/seek-backward",           post(handle_seek_backward))
+        .route("/shuffle",                 post(handle_shuffle))
+        .route("/repeat",                  post(handle_repeat))
+        .route("/play-track",              post(handle_play_track))
+        .route("/radio",                   post(handle_radio))
+        .route("/just-play",               post(handle_just_play))
+        .route("/queue",                   get(handle_queue))
+        .route("/search",                  get(handle_search))
+        .route("/library",                 get(handle_library))
+        .route("/library/favorites",       get(handle_library_favorites))
+        .route("/library/favorite-albums", get(handle_library_fav_albums))
+        .route("/library/new-releases",    get(handle_library_new_releases))
+        .route("/library/playlist/{uuid}", get(handle_library_playlist))
+        .route("/library/mix/{id}",        get(handle_library_mix))
+        .route("/library/album/{id}",      get(handle_library_album))
+        .layer(middleware::from_fn(reject_browser_cross_origin))
+        .with_state(state)
+}
+
 pub async fn start_server(
     tx:            UnboundedSender<AppEvent>,
     status:        Arc<RwLock<ApiStatus>>,
@@ -47,42 +100,8 @@ pub async fn start_server(
 ) {
     log("start_server: task started");
     let state = ApiState { tx, status, tidal_script, tidal_quality, tidal_python };
-    log("start_server: state created");
-
-    let router = Router::new()
-        .route("/status",        get(handle_status))
-        .route("/play-pause",    post(handle_play_pause))
-        .route("/next",          post(handle_next))
-        .route("/previous",      post(handle_previous))
-        .route("/volume-up",     post(handle_volume_up))
-        .route("/volume-down",   post(handle_volume_down))
-        .route("/volume",        post(handle_volume_set))
-        .route("/seek-forward",  post(handle_seek_forward))
-        .route("/seek-backward", post(handle_seek_backward))
-        .route("/shuffle",       post(handle_shuffle))
-        .route("/repeat",        post(handle_repeat))
-        .route("/play-track",    post(handle_play_track))
-        .route("/radio",         post(handle_radio))
-        .route("/just-play",     post(handle_just_play))
-        .route("/queue",         get(handle_queue))
-        .route("/search",        get(handle_search));
-    log("start_server: base routes registered");
-
-    let router = router
-        .route("/library",                 get(handle_library))
-        .route("/library/favorites",       get(handle_library_favorites))
-        .route("/library/favorite-albums", get(handle_library_fav_albums))
-        .route("/library/new-releases",    get(handle_library_new_releases));
-    log("start_server: library static routes registered");
-
-    let router = router
-        .route("/library/playlist/{uuid}", get(handle_library_playlist))
-        .route("/library/mix/{id}",        get(handle_library_mix))
-        .route("/library/album/{id}",      get(handle_library_album));
-    log("start_server: library param routes registered");
-
-    let router = router.with_state(state);
-    log("start_server: with_state done");
+    let router = build_router(state);
+    log("start_server: router built");
 
     log(&format!("start_server: binding 127.0.0.1:{PORT}"));
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await {
@@ -284,3 +303,115 @@ const _: fn() = || {
     let _: Playlist;
     let _: Mix;
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use tokio::sync::mpsc;
+    use tower::ServiceExt;
+
+    fn test_router() -> (Router, mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let state = ApiState {
+            tx,
+            status: Arc::new(RwLock::new(ApiStatus::default())),
+            tidal_script: "tidal.py".to_string(),
+            tidal_quality: Arc::new(RwLock::new(Quality::Lossless)),
+            tidal_python: "python3".to_string(),
+        };
+        (build_router(state), rx)
+    }
+
+    #[tokio::test]
+    async fn allows_local_host_without_browser_headers() {
+        let (app, mut rx) = test_router();
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/status")
+                    .header(header::HOST, "127.0.0.1:7837")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp2 = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/play-pause")
+                    .header(header::HOST, "localhost:7837")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::NO_CONTENT);
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::ApiCmd(ApiCommand::PlayPause))));
+    }
+
+    #[tokio::test]
+    async fn rejects_origin_invalid_host_and_sec_fetch_site() {
+        let (app, _rx) = test_router();
+
+        let origin_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/play-pause")
+                    .header(header::HOST, "127.0.0.1:7837")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(origin_resp.status(), StatusCode::FORBIDDEN);
+
+        let bad_host_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/status")
+                    .header(header::HOST, "evil.example:7837")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_host_resp.status(), StatusCode::FORBIDDEN);
+
+        let cross_site_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/status")
+                    .header(header::HOST, "127.0.0.1:7837")
+                    .header("sec-fetch-site", "cross-site")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site_resp.status(), StatusCode::FORBIDDEN);
+
+        let same_origin_resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/status")
+                    .header(header::HOST, "127.0.0.1:7837")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same_origin_resp.status(), StatusCode::FORBIDDEN);
+    }
+}
