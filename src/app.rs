@@ -1,7 +1,6 @@
 use crate::media_controls::TuidalMediaControls;
-use crate::player::PlayerState;
+use crate::player::{EndReason, Player, PlayerBackend, PlayerState, TrackInfo};
 use crate::i18n::Lang;
-use crate::player::{Player, TrackInfo};
 use crate::tidal::{Quality, TidalClient, Track, Artist, Album, StreamInfo, CoverInfo, Playlist, Mix, FavAlbum};
 use serde::Deserialize as DeserializeAttr;
 use tokio::sync::mpsc::UnboundedSender;
@@ -85,11 +84,15 @@ pub enum AppEvent {
     RadioTracksLoaded(Vec<Track>),
     FavTracksLoaded(Vec<Track>),
     FavAlbumsLoaded(Vec<FavAlbum>),
+    PlayerTimePos { generation: u64, secs: f64 },
+    PlayerEnded { generation: u64, reason: EndReason },
+    PlayerExited { generation: u64, success: bool },
     ApiCmd(ApiCommand),
 }
 
 pub enum ApiCommand {
     PlayPause,
+    Stop,
     Next,
     Prev,
     VolumeUp,
@@ -170,8 +173,9 @@ pub struct App {
     pub cover_proto:      Option<StatefulProtocol>,
     pub picker:           Option<Picker>,
     pub last_img_area:    Option<(u16, u16)>,
-    pub current_track_id: Option<u64>,
+    pub current_track_id:  Option<u64>,
     pub stream_generation: u64,
+    pub playback_ended_gen: Option<u64>,
 
     pub playlists:        Vec<Playlist>,
     pub mixes:            Vec<Mix>,
@@ -217,6 +221,7 @@ impl App {
             last_img_area:    None,
             current_track_id: None,
             stream_generation: 0,
+            playback_ended_gen: None,
             playlists:        Vec::new(),
             mixes:            Vec::new(),
             library_selected: 0,
@@ -227,6 +232,12 @@ impl App {
             shuffle:            false,
             repeat:             RepeatMode::All,
             media_controls:     None,
+        }
+    }
+
+    pub fn check_ipc(&mut self, ok: bool) {
+        if !ok {
+            self.status_msg = self.lang.strings().status_ffplay_no_ipc.to_string();
         }
     }
 
@@ -302,7 +313,7 @@ impl App {
                 } else {
                     format!("▶ {} — {} | {}", track.artist_names(), track.title, spec)
                 };
-                self.player.play(&info.url, ti);
+                self.player.play(&info.url, ti, generation, self.tx());
                 self.loading      = false;
                 self.auto_advance = true;
                 self.load_cover_bg(track.id);
@@ -412,16 +423,82 @@ impl App {
                 self.loading            = false;
                 self.status_msg         = self.lang.fav_albums_loaded(self.fav_albums.len());
             }
+            AppEvent::PlayerTimePos { generation, secs } => {
+                if generation == self.stream_generation {
+                    self.player.set_elapsed_from_ipc(secs);
+                }
+            }
+            AppEvent::PlayerEnded { generation, reason } => {
+                if generation != self.stream_generation {
+                    return;
+                }
+                self.playback_ended_gen = Some(generation);
+                self.player.mark_stopped();
+                match reason {
+                    EndReason::Eof => {
+                        if self.auto_advance {
+                            self.auto_advance = false;
+                            self.play_next_bg();
+                        }
+                    }
+                    EndReason::Error => {
+                        self.auto_advance = false;
+                        self.status_msg = self.lang.strings().status_playback_error.to_string();
+                    }
+                    EndReason::Other => {}
+                }
+            }
+            AppEvent::PlayerExited { generation, success } => {
+                if generation != self.stream_generation
+                    || self.playback_ended_gen == Some(generation)
+                {
+                    return;
+                }
+                let was_ffplay = self.player.backend == PlayerBackend::Ffplay;
+                self.player.mark_stopped();
+                if was_ffplay && success && self.auto_advance {
+                    self.auto_advance = false;
+                    self.play_next_bg();
+                } else if !success {
+                    self.auto_advance = false;
+                    self.status_msg = self.lang.strings().status_playback_error.to_string();
+                }
+            }
             AppEvent::ApiCmd(cmd) => match cmd {
-                ApiCommand::PlayPause    => { self.player.toggle_pause(); }
+                ApiCommand::PlayPause => {
+                    let ok = self.player.toggle_pause();
+                    self.check_ipc(ok);
+                }
+                ApiCommand::Stop => {
+                    self.auto_advance = false;
+                    self.player.stop();
+                }
                 ApiCommand::Next         => { self.play_next_bg(); }
                 ApiCommand::Prev         => { self.play_prev_bg(); }
-                ApiCommand::VolumeUp     => { self.player.volume_up(); }
-                ApiCommand::VolumeDown   => { self.player.volume_down(); }
-                ApiCommand::VolumeSet(v) => { self.player.set_volume(v); }
-                ApiCommand::SeekForward  => { self.player.seek_forward(); }
-                ApiCommand::SeekBackward => { self.player.seek_backward(); }
-                ApiCommand::SeekTo(secs) => { self.player.seek_to(secs); }
+                ApiCommand::VolumeUp => {
+                    let ok = self.player.volume_up();
+                    self.check_ipc(ok);
+                }
+                ApiCommand::VolumeDown => {
+                    let ok = self.player.volume_down();
+                    self.check_ipc(ok);
+                }
+                ApiCommand::VolumeSet(v) => {
+                    let ok = self.player.set_volume(v);
+                    self.check_ipc(ok);
+                }
+                ApiCommand::SeekForward => {
+                    let ok = self.player.seek_forward();
+                    self.check_ipc(ok);
+                }
+                ApiCommand::SeekBackward => {
+                    let ok = self.player.seek_backward();
+                    self.check_ipc(ok);
+                }
+                ApiCommand::SeekTo(secs) => {
+                    let ok = self.player.seek_to(secs);
+                    self.check_ipc(ok);
+                }
                 ApiCommand::ToggleShuffle => {
                     self.shuffle = !self.shuffle;
                     self.status_msg = if self.shuffle { "Shuffle: on".into() } else { "Shuffle: off".into() };
@@ -567,8 +644,9 @@ tokio::spawn(async move {
     }
 
     fn stream_track_bg(&mut self, track: Track, queue_index: usize) {
-        self.auto_advance      = false;
+        self.auto_advance       = false;
         self.stream_generation += 1;
+        self.playback_ended_gen = None;
         let generation = self.stream_generation;
         self.loading     = true;
         self.status_msg  = self.lang.loading_stream(&track.title.clone());
@@ -931,5 +1009,96 @@ tokio::spawn(async move {
                 Err(e)     => { let _ = tx.send(AppEvent::StreamError(e.to_string())); }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    fn sample_track(id: u64) -> Track {
+        Track {
+            id,
+            title: format!("Track {id}"),
+            duration: 180,
+            track_number: Some(1),
+            artists: vec![Artist { id: 1, name: "Artist".to_string() }],
+            album: Album { id: 1, title: "Album".to_string() },
+            audio_quality: Some("LOSSLESS".to_string()),
+            explicit: Some(false),
+        }
+    }
+
+    fn setup_playing_app() -> (App, mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut app = App::new();
+        app.event_tx = Some(tx);
+        app.queue = vec![sample_track(1), sample_track(2)];
+        app.queue_index = Some(0);
+        app.stream_generation = 1;
+        app.auto_advance = true;
+        app.player.backend = PlayerBackend::Mpv;
+        app.player.state = PlayerState::Playing;
+        (app, rx)
+    }
+
+    #[tokio::test]
+    async fn stale_player_events_are_ignored() {
+        let (mut app, _rx) = setup_playing_app();
+        app.handle_event(AppEvent::PlayerEnded {
+            generation: 0,
+            reason: EndReason::Eof,
+        });
+        assert_eq!(app.stream_generation, 1);
+        assert!(app.auto_advance);
+
+        app.handle_event(AppEvent::PlayerExited {
+            generation: 0,
+            success: false,
+        });
+        assert_eq!(app.stream_generation, 1);
+        assert!(app.auto_advance);
+    }
+
+    #[tokio::test]
+    async fn eof_followed_by_exited_advances_once() {
+        let (mut app, _rx) = setup_playing_app();
+        app.handle_event(AppEvent::PlayerEnded {
+            generation: 1,
+            reason: EndReason::Eof,
+        });
+        assert_eq!(app.stream_generation, 2);
+        assert!(!app.auto_advance);
+
+        app.handle_event(AppEvent::PlayerExited {
+            generation: 1,
+            success: true,
+        });
+        assert_eq!(app.stream_generation, 2);
+    }
+
+    #[tokio::test]
+    async fn player_error_does_not_advance() {
+        let (mut app, _rx) = setup_playing_app();
+        app.handle_event(AppEvent::PlayerEnded {
+            generation: 1,
+            reason: EndReason::Error,
+        });
+        assert_eq!(app.stream_generation, 1);
+        assert!(!app.auto_advance);
+        assert_eq!(app.status_msg, app.lang.strings().status_playback_error);
+    }
+
+    #[tokio::test]
+    async fn ffplay_clean_exit_advances_once() {
+        let (mut app, _rx) = setup_playing_app();
+        app.player.backend = PlayerBackend::Ffplay;
+        app.handle_event(AppEvent::PlayerExited {
+            generation: 1,
+            success: true,
+        });
+        assert_eq!(app.stream_generation, 2);
+        assert!(!app.auto_advance);
     }
 }
