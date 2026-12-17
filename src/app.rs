@@ -28,12 +28,11 @@ impl AppConfig {
         dirs::config_dir().map(|d| d.join("tidal-tui").join("config.json"))
     }
     pub fn load() -> Self {
-        if let Some(p) = Self::path() {
-            if let Ok(content) = fs::read_to_string(&p) {
-                if let Ok(cfg) = serde_json::from_str(&content) {
-                    return cfg;
-                }
-            }
+        if let Some(p) = Self::path()
+            && let Ok(content) = fs::read_to_string(&p)
+            && let Ok(cfg) = serde_json::from_str(&content)
+        {
+            return cfg;
         }
         Self::default()
     }
@@ -113,13 +112,9 @@ pub struct ApiTrack {
     pub duration: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RepeatMode { Off, One, All }
-
-impl Default for RepeatMode {
-    fn default() -> Self { RepeatMode::All }
-}
+pub enum RepeatMode { Off, One, #[default] All }
 
 #[derive(Clone, Default, Serialize)]
 pub struct ApiStatus {
@@ -159,6 +154,7 @@ pub struct App {
     pub status_msg:    String,
     pub loading:       bool,
     pub auto_advance:  bool,
+    pub should_quit:   bool,
 
     pub device_code: Option<String>,
     pub user_code:   Option<String>,
@@ -204,6 +200,7 @@ impl App {
             status_msg:       String::new(),
             loading:          false,
             auto_advance:     false,
+            should_quit:      false,
             device_code:      None,
             user_code:        None,
             auth_url:         None,

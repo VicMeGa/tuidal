@@ -1,4 +1,4 @@
-/// tidal.rs — Llama a tidal.py como subproceso y parsea el JSON que devuelve.
+//! tidal.rs — Llama a tidal.py como subproceso y parsea el JSON que devuelve.
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -196,7 +196,6 @@ impl TidalClient {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
-        // println!("[tidal.rs] script: {} args: {:?}", self.script_path, args);
         let output = Command::new(&self.python_path)
             .arg(&self.script_path)
             .args(args)
@@ -207,7 +206,7 @@ impl TidalClient {
             ))?;
 
         if !output.stderr.is_empty() {
-            eprintln!("[tidal.py] {}", String::from_utf8_lossy(&output.stderr).trim());
+            crate::log::log_debug("tidal.py", String::from_utf8_lossy(&output.stderr).trim());
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -283,7 +282,9 @@ impl TidalClient {
         let stdout = self.run(&["auth", "poll"])?;
         let resp: AuthPollResp = serde_json::from_str(&stdout)
             .map_err(|e| anyhow!("JSON error: {e}\noutput: {stdout}"))?;
-        if !resp.error.is_empty() { eprintln!("[auth poll] {}", resp.error); }
+        if !resp.error.is_empty() {
+            crate::log::log_debug("auth poll", &resp.error);
+        }
         Ok(resp.authenticated.unwrap_or(false))
     }
 

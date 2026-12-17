@@ -11,6 +11,7 @@ Uso:
 """
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -34,8 +35,16 @@ def make_session(quality=None) -> tidalapi.Session:
     config = tidalapi.Config(quality=quality) if quality else tidalapi.Config()
     return tidalapi.Session(config)
 
+def _chmod_private(path: Path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
 def load_session(session: tidalapi.Session) -> bool:
     try:
+        if SESSION_FILE.exists():
+            _chmod_private(SESSION_FILE)
         session.load_session_from_file(SESSION_FILE)
         return session.check_login()
     except Exception:
@@ -44,6 +53,7 @@ def load_session(session: tidalapi.Session) -> bool:
 def save_session(session: tidalapi.Session):
     SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
     session.save_session_to_file(SESSION_FILE)
+    _chmod_private(SESSION_FILE)
 
 # ─── Comandos ─────────────────────────────────────────────────────────────────
 
@@ -59,6 +69,7 @@ def cmd_auth_start():
 
     # Marcar como pendiente
     POLL_FILE.write_text(json.dumps({"done": False}))
+    _chmod_private(POLL_FILE)
 
     # Imprimir URL para que Rust la muestre
     out({"url": url, "code": code})
@@ -69,8 +80,10 @@ def cmd_auth_start():
             future.result()  # bloquea hasta autorización
             save_session(session)
             POLL_FILE.write_text(json.dumps({"done": True}))
+            _chmod_private(POLL_FILE)
         except Exception as e:
             POLL_FILE.write_text(json.dumps({"done": False, "error": str(e)}))
+            _chmod_private(POLL_FILE)
 
     t = threading.Thread(target=wait_auth, daemon=False)
     t.start()

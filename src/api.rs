@@ -34,10 +34,7 @@ impl ApiState {
 }
 
 fn log(msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/tuidal-api.log") {
-        let _ = writeln!(f, "{}", msg);
-    }
+    crate::log::log_debug("api", msg);
 }
 
 pub async fn start_server(

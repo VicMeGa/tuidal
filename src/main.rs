@@ -1,4 +1,5 @@
 mod i18n;
+mod log;
 mod tidal;
 mod ui;
 mod player;
@@ -9,6 +10,7 @@ mod media_controls;
 use anyhow::Result;
 use app::{App, AppEvent, ApiStatus, InputMode, Tab};
 use crossterm::{
+    cursor::Show,
     event::{self, DisableMouseCapture, Event, KeyCode, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -18,11 +20,33 @@ use std::{io, sync::{Arc, RwLock}, time::Duration};
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture, Show);
+}
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal();
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    log::init_log();
+
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        prev_hook(info);
+    }));
+
     // Debe hacerse ANTES de enable_raw_mode y EnterAlternateScreen
     let picker = ratatui_image::picker::Picker::from_query_stdio().ok();
     enable_raw_mode()?;
+    let guard = TerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
@@ -55,13 +79,7 @@ async fn main() -> Result<()> {
 
     let result = run_app(&mut terminal, &mut app, event_rx, api_status).await;
 
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
+    drop(guard);
 
     if let Err(e) = result {
         eprintln!("Error: {e}");
@@ -121,8 +139,8 @@ async fn run_app<B: ratatui::backend::Backend>(
                     app.play_next_bg();
                 }
 
-                if event::poll(Duration::from_millis(0))? {
-                    if let Event::Key(key) = event::read()? {
+                if event::poll(Duration::from_millis(0))?
+                    && let Event::Key(key) = event::read()? {
                         if key.modifiers == KeyModifiers::CONTROL
                             && key.code == KeyCode::Char('c')
                         {
@@ -133,8 +151,10 @@ async fn run_app<B: ratatui::backend::Backend>(
                             InputMode::Normal => handle_normal(key.code, app),
                             InputMode::Search => handle_search(key.code, app),
                         }
+                        if app.should_quit {
+                            return Ok(());
+                        }
                     }
-                }
             }
 
             _ = auth_tick.tick() => {
@@ -150,23 +170,23 @@ fn handle_normal(key: KeyCode, app: &mut App) {
         KeyCode::Char('q') => {
             app.player.stop();
             app.update_media_controls();
-            std::process::exit(0);
+            app.should_quit = true;
         }
         KeyCode::Char('/') | KeyCode::Char('s') => {
             app.input_mode = InputMode::Search;
             app.search_input.clear();
         }
-        KeyCode::Char('l') | KeyCode::Char('L') => {
-            if !app.authenticated { app.start_login_bg(); }
+        KeyCode::Char('l') | KeyCode::Char('L') if !app.authenticated => {
+            app.start_login_bg();
         }
-        KeyCode::Char('i') => {
-            if app.authenticated { app.load_library_bg(); }
+        KeyCode::Char('i') if app.authenticated => {
+            app.load_library_bg();
         }
-        KeyCode::Char('F') => {
-            if app.authenticated { app.load_fav_tracks_bg(); }
+        KeyCode::Char('F') if app.authenticated => {
+            app.load_fav_tracks_bg();
         }
-        KeyCode::Char('A') => {
-            if app.authenticated { app.load_fav_albums_bg(); }
+        KeyCode::Char('A') if app.authenticated => {
+            app.load_fav_albums_bg();
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if app.active_tab == Tab::Library {
