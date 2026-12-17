@@ -122,16 +122,6 @@ async fn run_app<B: ratatui::backend::Backend>(
                     *s = app.api_status_snapshot();
                 }
 
-                // Avance automático al siguiente track
-                if app.player.state == player::PlayerState::Stopped
-                    && app.queue_index.is_some()
-                    && !app.queue.is_empty()
-                    && app.auto_advance
-                {
-                    app.auto_advance = false;
-                    app.play_next_bg();
-                }
-
                 if event::poll(Duration::from_millis(0))?
                     && let Event::Key(key) = event::read()? {
                         if key.modifiers == KeyModifiers::CONTROL
@@ -223,7 +213,10 @@ fn handle_normal(key: KeyCode, app: &mut App) {
                 app.play_selected_bg();
             }
         }
-        KeyCode::Char(' ') => app.player.toggle_pause(),
+        KeyCode::Char(' ') => {
+            let ok = app.player.toggle_pause();
+            app.check_ipc(ok);
+        }
         KeyCode::Char('n') => {
             if app.active_tab == Tab::Library {
                 if app.authenticated { app.load_new_releases_bg(); }
@@ -233,10 +226,22 @@ fn handle_normal(key: KeyCode, app: &mut App) {
         },
         KeyCode::Char('p') => app.play_prev_bg(),
         KeyCode::Char('r') => app.start_radio_bg(),
-        KeyCode::Right => app.player.seek_forward(),
-        KeyCode::Left  => app.player.seek_backward(),
-        KeyCode::Char('+') | KeyCode::Char('=') => app.player.volume_up(),
-        KeyCode::Char('-') => app.player.volume_down(),
+        KeyCode::Right => {
+            let ok = app.player.seek_forward();
+            app.check_ipc(ok);
+        }
+        KeyCode::Left => {
+            let ok = app.player.seek_backward();
+            app.check_ipc(ok);
+        }
+        KeyCode::Char('+') | KeyCode::Char('=') => {
+            let ok = app.player.volume_up();
+            app.check_ipc(ok);
+        }
+        KeyCode::Char('-') => {
+            let ok = app.player.volume_down();
+            app.check_ipc(ok);
+        }
         KeyCode::Tab => app.next_tab(),
         KeyCode::Char('1') => app.set_quality(tidal::Quality::HiResLossless),
         KeyCode::Char('2') => app.set_quality(tidal::Quality::Lossless),

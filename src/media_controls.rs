@@ -8,6 +8,8 @@ pub struct TuidalMediaControls {
     controls: MediaControls,
     last_title: String,
     last_artist: String,
+    last_album: String,
+    last_duration_secs: Option<u64>,
     last_cover_url: Option<String>,
 }
 
@@ -29,7 +31,7 @@ impl TuidalMediaControls {
                     }
                     MediaControlEvent::Next => Some(ApiCommand::Next),
                     MediaControlEvent::Previous => Some(ApiCommand::Prev),
-                    MediaControlEvent::Stop => Some(ApiCommand::PlayPause),
+                    MediaControlEvent::Stop => Some(ApiCommand::Stop),
                     MediaControlEvent::SetPosition(pos) => Some(ApiCommand::SeekTo(pos.0.as_secs())),
                     _ => None,
                 };
@@ -44,18 +46,28 @@ impl TuidalMediaControls {
             controls,
             last_title: String::new(),
             last_artist: String::new(),
+            last_album: String::new(),
+            last_duration_secs: None,
             last_cover_url: None,
         })
     }
 
     pub fn update_metadata(&mut self, title: &str, artist: &str, album: &str, duration_secs: Option<f64>, cover_url: Option<&str>) {
         let url_str = cover_url.map(|s| s.to_string());
-        if title == self.last_title && artist == self.last_artist && url_str == self.last_cover_url {
+        let dur_u64 = duration_secs.map(|d| d.round() as u64);
+        if title == self.last_title
+            && artist == self.last_artist
+            && album == self.last_album
+            && dur_u64 == self.last_duration_secs
+            && url_str == self.last_cover_url
+        {
             return;
         }
 
         self.last_title = title.to_string();
         self.last_artist = artist.to_string();
+        self.last_album = album.to_string();
+        self.last_duration_secs = dur_u64;
         self.last_cover_url = url_str;
 
         let metadata = MediaMetadata {
