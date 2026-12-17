@@ -28,9 +28,10 @@ pub struct TrackInfo {
     pub artist:      String,
     pub album:       String,
     pub duration:    u64,
-    pub bit_depth:   u32,
+    pub bit_depth:   Option<u32>,
     pub sample_rate: u32,
     pub codec:       String,
+    pub quality:     Option<String>,
 }
 
 impl Player {

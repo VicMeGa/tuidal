@@ -55,16 +55,9 @@ async fn main() -> Result<()> {
     let mut app = App::new();
     app.picker = picker;
 
-    app.status_msg = app.lang.strings().status_session_loading.to_string();
-    if app.tidal.load_session().await.is_ok() {
-        app.status_msg = app.lang.strings().status_session_active.to_string();
-        app.authenticated = true;
-    } else {
-        app.status_msg = app.lang.strings().status_press_l.to_string();
-    }
-
     let (event_tx, event_rx) = mpsc::unbounded_channel::<AppEvent>();
     app.event_tx = Some(event_tx.clone());
+    app.check_session_bg();
 
     app.media_controls = media_controls::TuidalMediaControls::new(event_tx.clone()).ok();
 
@@ -176,7 +169,12 @@ fn handle_normal(key: KeyCode, app: &mut App) {
             app.input_mode = InputMode::Search;
             app.search_input.clear();
         }
-        KeyCode::Char('l') | KeyCode::Char('L') if !app.authenticated => {
+        KeyCode::Esc if app.device_code.is_some() => {
+            app.cancel_login();
+        }
+        KeyCode::Char('l') | KeyCode::Char('L')
+            if !app.authenticated && !app.session_checking && app.device_code.is_none() =>
+        {
             app.start_login_bg();
         }
         KeyCode::Char('i') if app.authenticated => {

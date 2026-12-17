@@ -81,6 +81,7 @@ pub struct Strings {
     pub status_session_loading:      &'static str,
     pub status_session_active:       &'static str,
     pub status_press_l:              &'static str,
+    pub status_login_cancelled:      &'static str,
 }
 
 static ES: Strings = Strings {
@@ -145,6 +146,7 @@ static ES: Strings = Strings {
     status_session_loading:      "Cargando sesión...",
     status_session_active:       "✓ Sesión activa",
     status_press_l:              "Presiona 'L' para iniciar sesión en Tidal",
+    status_login_cancelled:      "Login cancelado",
 };
 
 static EN: Strings = Strings {
@@ -209,6 +211,7 @@ static EN: Strings = Strings {
     status_session_loading:      "Loading session...",
     status_session_active:       "✓ Session active",
     status_press_l:              "Press 'L' to log in to Tidal",
+    status_login_cancelled:      "Login cancelled",
 };
 
 static DE: Strings = Strings {
@@ -273,6 +276,7 @@ static DE: Strings = Strings {
     status_session_loading:      "Sitzung wird geladen...",
     status_session_active:       "✓ Sitzung aktiv",
     status_press_l:              "'L' drücken um sich bei Tidal anzumelden",
+    status_login_cancelled:      "Anmeldung abgebrochen",
 };
 
 static RO: Strings = Strings {
@@ -337,6 +341,7 @@ static RO: Strings = Strings {
     status_session_loading:      "Se încarcă sesiunea...",
     status_session_active:       "✓ Sesiune activă",
     status_press_l:              "Apasă 'L' pentru a te autentifica în Tidal",
+    status_login_cancelled:      "Autentificare anulată",
 };
 
 impl Lang {
@@ -528,6 +533,15 @@ impl Lang {
             Lang::En => "Language: English".to_string(),
             Lang::De => "Sprache: Deutsch".to_string(),
             Lang::Ro => "Limbă: Română".to_string(),
+        }
+    }
+
+    pub fn quality_downgraded(self, req: &str, got: &str) -> String {
+        match self {
+            Lang::Es => format!("Solicitado {req}, recibido {got}"),
+            Lang::En => format!("Requested {req}, got {got}"),
+            Lang::De => format!("{req} angefordert, {got} erhalten"),
+            Lang::Ro => format!("Cerut {req}, primit {got}"),
         }
     }
 }
