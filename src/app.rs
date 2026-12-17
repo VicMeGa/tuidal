@@ -10,6 +10,7 @@ use ratatui_image::picker::Picker;
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, DeserializeAttr, Serialize)]
 pub struct AppConfig {
@@ -77,8 +78,8 @@ pub enum AppEvent {
     AuthError(String),
     SessionChecked(bool),
     StatusMsg(String),
-    CoverReady { info: CoverInfo, image: DynamicImage },
-    CoverError,
+    CoverReady { info: CoverInfo, image: DynamicImage, generation: u64 },
+    CoverError { generation: u64 },
     LibraryLoaded { playlists: Vec<Playlist>, mixes: Vec<Mix> },
     PlaylistTracksLoaded(Vec<Track>),
     RadioTracksLoaded(Vec<Track>),
@@ -148,6 +149,7 @@ pub struct App {
     pub active_tab:   Tab,
 
     pub search_input:   String,
+    pub search_cursor:  usize,
     pub search_results: Vec<Track>,
     pub queue:          Vec<Track>,
 
@@ -160,6 +162,9 @@ pub struct App {
     pub loading:          bool,
     pub auto_advance:     bool,
     pub should_quit:      bool,
+    pub show_help:        bool,
+    pub api_dirty:        bool,
+    pub shared_quality:   Arc<RwLock<Quality>>,
 
     pub device_code: Option<String>,
     pub user_code:   Option<String>,
@@ -193,12 +198,15 @@ pub struct App {
 impl App {
     pub fn new() -> Self {
         let config = AppConfig::load();
+        let tidal = TidalClient::new();
+        let shared_quality = Arc::new(RwLock::new(tidal.quality));
         Self {
-            tidal:            TidalClient::new(),
+            tidal,
             player:           Player::new(),
             input_mode:       InputMode::Normal,
             active_tab:       Tab::Search,
             search_input:     String::new(),
+            search_cursor:    0,
             search_results:   Vec::new(),
             queue:            Vec::new(),
             selected:         0,
@@ -209,6 +217,9 @@ impl App {
             loading:          false,
             auto_advance:     false,
             should_quit:      false,
+            show_help:        false,
+            api_dirty:        true,
+            shared_quality,
             device_code:      None,
             user_code:        None,
             auth_url:         None,
@@ -272,6 +283,7 @@ impl App {
     }
 
     pub fn handle_event(&mut self, event: AppEvent) {
+        let mut mark_dirty = true;
         match event {
             AppEvent::SearchDone(Ok(results)) => {
                 self.status_msg = if results.is_empty() {
@@ -316,7 +328,7 @@ impl App {
                 self.player.play(&info.url, ti, generation, self.tx());
                 self.loading      = false;
                 self.auto_advance = true;
-                self.load_cover_bg(track.id);
+                self.load_cover_bg(track.id, info.cover_url.clone(), generation);
             }
             AppEvent::StreamError(e) => {
                 self.status_msg = self.lang.stream_error(&e);
@@ -370,22 +382,30 @@ impl App {
             AppEvent::StatusMsg(msg) => {
                 self.status_msg = msg;
             }
-            AppEvent::CoverReady { info, image } => {
+            AppEvent::CoverReady { info, image, generation } => {
+                if generation != self.stream_generation {
+                    return;
+                }
                 self.cover_info    = Some(info);
                 self.cover_image   = Some(image);
                 self.cover_proto   = None;
                 self.last_img_area = None;
             }
-            AppEvent::CoverError => {
+            AppEvent::CoverError { generation } => {
+                if generation != self.stream_generation {
+                    return;
+                }
                 self.cover_image = None;
                 self.cover_proto = None;
             }
             AppEvent::LibraryLoaded { playlists, mixes } => {
-                self.playlists  = playlists;
-                self.mixes      = mixes;
-                self.active_tab = Tab::Library;
-                self.loading    = false;
-                self.status_msg = self.lang.library_loaded(self.playlists.len(), self.mixes.len());
+                self.playlists        = playlists;
+                self.mixes            = mixes;
+                self.collection_view  = CollectionView::Tracks;
+                self.library_selected = 0;
+                self.active_tab       = Tab::Library;
+                self.loading          = false;
+                self.status_msg       = self.lang.library_loaded(self.playlists.len(), self.mixes.len());
             }
             AppEvent::PlaylistTracksLoaded(tracks) => {
                 self.queue       = tracks;
@@ -424,6 +444,7 @@ impl App {
                 self.status_msg         = self.lang.fav_albums_loaded(self.fav_albums.len());
             }
             AppEvent::PlayerTimePos { generation, secs } => {
+                mark_dirty = false;
                 if generation == self.stream_generation {
                     self.player.set_elapsed_from_ipc(secs);
                 }
@@ -499,22 +520,8 @@ impl App {
                     let ok = self.player.seek_to(secs);
                     self.check_ipc(ok);
                 }
-                ApiCommand::ToggleShuffle => {
-                    self.shuffle = !self.shuffle;
-                    self.status_msg = if self.shuffle { "Shuffle: on".into() } else { "Shuffle: off".into() };
-                }
-                ApiCommand::CycleRepeat => {
-                    self.repeat = match self.repeat {
-                        RepeatMode::All => RepeatMode::One,
-                        RepeatMode::One => RepeatMode::Off,
-                        RepeatMode::Off => RepeatMode::All,
-                    };
-                    self.status_msg = format!("Repeat: {}", match self.repeat {
-                        RepeatMode::All => "all",
-                        RepeatMode::One => "one",
-                        RepeatMode::Off => "off",
-                    });
-                }
+                ApiCommand::ToggleShuffle => self.toggle_shuffle(),
+                ApiCommand::CycleRepeat   => self.cycle_repeat(),
                 ApiCommand::PlayTrack(api_track) => {
                     let track = Track {
                         id:            api_track.id,
@@ -551,6 +558,9 @@ impl App {
                     }
                 }
             },
+        }
+        if mark_dirty {
+            self.api_dirty = true;
         }
         self.update_media_controls();
     }
@@ -598,20 +608,28 @@ tokio::spawn(async move {
         self.stream_track_bg(track, queue_index);
     }
 
+    pub fn next_queue_index(&self) -> Option<usize> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        if self.repeat == RepeatMode::One {
+            return Some(self.queue_index.unwrap_or(0));
+        }
+        if self.shuffle {
+            return Some(self.random_queue_index());
+        }
+        match self.queue_index {
+            Some(i) if i + 1 < self.queue.len() => Some(i + 1),
+            _ => match self.repeat {
+                RepeatMode::Off => None,
+                _ => Some(0),
+            },
+        }
+    }
+
     pub fn play_next_bg(&mut self) {
-        if self.queue.is_empty() { return; }
-        let next = if self.repeat == RepeatMode::One {
-            self.queue_index.unwrap_or(0)
-        } else if self.shuffle {
-            self.random_queue_index()
-        } else {
-            match self.queue_index {
-                Some(i) if i + 1 < self.queue.len() => i + 1,
-                _ => match self.repeat {
-                    RepeatMode::Off => return,
-                    _ => 0,
-                }
-            }
+        let Some(next) = self.next_queue_index() else {
+            return;
         };
         let track = self.queue[next].clone();
         self.stream_track_bg(track, next);
@@ -667,27 +685,49 @@ tokio::spawn(async move {
         });
     }
 
-    fn load_cover_bg(&mut self, track_id: u64) {
+    fn load_cover_bg(&mut self, track_id: u64, cover_url_hint: Option<String>, generation: u64) {
         let tx      = self.tx();
         let script  = self.tidal.script_path.clone();
         let quality = self.tidal.quality;
         let python_path = self.tidal.python_path.clone();
-tokio::spawn(async move {
-            let client = TidalClient::with_path_and_quality(script, quality, python_path.clone());
-            let cover_info = match client.get_cover(track_id).await {
-                Ok(c)  => c,
-                Err(_) => { let _ = tx.send(AppEvent::CoverError); return; }
+        tokio::spawn(async move {
+            let cover_info = match cover_url_hint {
+                Some(url) if !url.is_empty() => CoverInfo { url },
+                _ => {
+                    let client = TidalClient::with_path_and_quality(script, quality, python_path);
+                    match client.get_cover(track_id).await {
+                        Ok(c)  => c,
+                        Err(_) => {
+                            let _ = tx.send(AppEvent::CoverError { generation });
+                            return;
+                        }
+                    }
+                }
             };
             let image_bytes = match reqwest::get(&cover_info.url).await {
-                Ok(r)  => match r.bytes().await {
+                Ok(r) => match r.bytes().await {
                     Ok(b)  => b,
-                    Err(_) => { let _ = tx.send(AppEvent::CoverError); return; }
+                    Err(_) => {
+                        let _ = tx.send(AppEvent::CoverError { generation });
+                        return;
+                    }
                 },
-                Err(_) => { let _ = tx.send(AppEvent::CoverError); return; }
+                Err(_) => {
+                    let _ = tx.send(AppEvent::CoverError { generation });
+                    return;
+                }
             };
             match image::load_from_memory(&image_bytes) {
-                Ok(img) => { let _ = tx.send(AppEvent::CoverReady { info: cover_info, image: img }); }
-                Err(_)  => { let _ = tx.send(AppEvent::CoverError); }
+                Ok(img) => {
+                    let _ = tx.send(AppEvent::CoverReady {
+                        info: cover_info,
+                        image: img,
+                        generation,
+                    });
+                }
+                Err(_) => {
+                    let _ = tx.send(AppEvent::CoverError { generation });
+                }
             }
         });
     }
@@ -855,7 +895,105 @@ tokio::spawn(async move {
 
     pub fn set_quality(&mut self, q: Quality) {
         self.tidal.quality = q;
+        if let Ok(mut shared) = self.shared_quality.write() {
+            *shared = q;
+        }
         self.status_msg = self.lang.quality_changed(q.label());
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        self.status_msg = self.lang.shuffle_status(self.shuffle);
+    }
+
+    pub fn cycle_repeat(&mut self) {
+        self.repeat = match self.repeat {
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+            RepeatMode::Off => RepeatMode::All,
+        };
+        self.status_msg = self.lang.repeat_status(&self.repeat);
+    }
+
+    pub fn update_api_status_tick(&self, s: &mut ApiStatus) {
+        s.state = match self.player.state {
+            PlayerState::Playing => "playing",
+            PlayerState::Paused  => "paused",
+            PlayerState::Stopped => "stopped",
+        }.to_string();
+        s.elapsed  = self.player.elapsed.as_secs();
+        s.progress = self.player.progress();
+        s.volume   = self.player.volume;
+    }
+
+    fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+        s.char_indices().nth(char_idx).map(|(b, _)| b).unwrap_or(s.len())
+    }
+
+    pub fn search_insert(&mut self, c: char) {
+        let byte_idx = Self::char_to_byte_idx(&self.search_input, self.search_cursor);
+        self.search_input.insert(byte_idx, c);
+        self.search_cursor += 1;
+    }
+
+    pub fn search_backspace(&mut self) {
+        if self.search_cursor == 0 {
+            return;
+        }
+        self.search_cursor -= 1;
+        let byte_idx = Self::char_to_byte_idx(&self.search_input, self.search_cursor);
+        self.search_input.remove(byte_idx);
+    }
+
+    pub fn search_delete(&mut self) {
+        let len = self.search_input.chars().count();
+        if self.search_cursor >= len {
+            return;
+        }
+        let byte_idx = Self::char_to_byte_idx(&self.search_input, self.search_cursor);
+        self.search_input.remove(byte_idx);
+    }
+
+    pub fn search_clear(&mut self) {
+        self.search_input.clear();
+        self.search_cursor = 0;
+    }
+
+    pub fn search_delete_word(&mut self) {
+        if self.search_cursor == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.search_input.chars().collect();
+        let mut new_cursor = self.search_cursor.min(chars.len());
+        while new_cursor > 0 && chars[new_cursor - 1].is_whitespace() {
+            new_cursor -= 1;
+        }
+        while new_cursor > 0 && !chars[new_cursor - 1].is_whitespace() {
+            new_cursor -= 1;
+        }
+        let start_b = Self::char_to_byte_idx(&self.search_input, new_cursor);
+        let end_b = Self::char_to_byte_idx(&self.search_input, self.search_cursor);
+        self.search_input.replace_range(start_b..end_b, "");
+        self.search_cursor = new_cursor;
+    }
+
+    pub fn search_move_left(&mut self) {
+        self.search_cursor = self.search_cursor.saturating_sub(1);
+    }
+
+    pub fn search_move_right(&mut self) {
+        let len = self.search_input.chars().count();
+        if self.search_cursor < len {
+            self.search_cursor += 1;
+        }
+    }
+
+    pub fn search_home(&mut self) {
+        self.search_cursor = 0;
+    }
+
+    pub fn search_end(&mut self) {
+        self.search_cursor = self.search_input.chars().count();
     }
 
     pub fn next_tab(&mut self) {
@@ -876,7 +1014,13 @@ tokio::spawn(async move {
             Tab::Search  => self.search_results.len(),
             Tab::Queue   => self.queue.len(),
             Tab::Now     => 0,
-            Tab::Library => self.playlists.len() + self.mixes.len(),
+            Tab::Library => {
+                if self.collection_view == CollectionView::Albums {
+                    self.fav_albums.len()
+                } else {
+                    self.playlists.len() + self.mixes.len()
+                }
+            }
         }
     }
 
@@ -1100,5 +1244,98 @@ mod tests {
         });
         assert_eq!(app.stream_generation, 2);
         assert!(!app.auto_advance);
+    }
+
+    #[test]
+    fn search_cursor_editing_handles_multibyte_and_word_delete() {
+        let mut app = App::new();
+        for ch in "café română".chars() {
+            app.search_insert(ch);
+        }
+        assert_eq!(app.search_input, "café română");
+        assert_eq!(app.search_cursor, 11);
+
+        app.search_move_left();
+        app.search_backspace(); // deletes 'n' before trailing 'ă'
+        assert_eq!(app.search_input, "café româă");
+        assert_eq!(app.search_cursor, 9);
+
+        app.search_end();
+        app.search_delete_word();
+        assert_eq!(app.search_input, "café ");
+        assert_eq!(app.search_cursor, 5);
+
+        app.search_home();
+        app.search_delete(); // deletes 'c'
+        assert_eq!(app.search_input, "afé ");
+        assert_eq!(app.search_cursor, 0);
+
+        app.search_clear();
+        assert_eq!(app.search_input, "");
+        assert_eq!(app.search_cursor, 0);
+    }
+
+    #[test]
+    fn next_queue_index_respects_repeat_and_shuffle() {
+        let mut app = App::new();
+        app.queue = vec![sample_track(1), sample_track(2), sample_track(3)];
+        app.queue_index = Some(2);
+
+        app.repeat = RepeatMode::All;
+        app.shuffle = false;
+        assert_eq!(app.next_queue_index(), Some(0));
+
+        app.repeat = RepeatMode::Off;
+        assert_eq!(app.next_queue_index(), None);
+
+        app.repeat = RepeatMode::One;
+        assert_eq!(app.next_queue_index(), Some(2));
+
+        app.repeat = RepeatMode::All;
+        app.shuffle = true;
+        let idx = app.next_queue_index().unwrap();
+        assert!(idx < 3);
+        assert_ne!(idx, 2);
+    }
+
+    #[test]
+    fn library_loaded_resets_albums_view_and_selection() {
+        let mut app = App::new();
+        app.collection_view = CollectionView::Albums;
+        app.library_selected = 4;
+
+        app.handle_event(AppEvent::LibraryLoaded {
+            playlists: vec![],
+            mixes: vec![],
+        });
+        assert_eq!(app.collection_view, CollectionView::Tracks);
+        assert_eq!(app.library_selected, 0);
+        assert_eq!(app.active_tab, Tab::Library);
+    }
+
+    #[test]
+    fn cover_ready_ignores_stale_generation() {
+        let mut app = App::new();
+        app.stream_generation = 5;
+
+        let img = DynamicImage::new_rgb8(2, 2);
+        app.handle_event(AppEvent::CoverReady {
+            info: CoverInfo { url: "https://stale.example/cover.jpg".to_string() },
+            image: img.clone(),
+            generation: 4,
+        });
+        assert!(app.cover_info.is_none());
+        assert!(app.cover_image.is_none());
+
+        app.handle_event(AppEvent::CoverReady {
+            info: CoverInfo { url: "https://current.example/cover.jpg".to_string() },
+            image: img,
+            generation: 5,
+        });
+        assert_eq!(
+            app.cover_info.as_ref().map(|c| c.url.as_str()),
+            Some("https://current.example/cover.jpg")
+        );
+        assert!(app.cover_image.is_some());
     }
 }

@@ -11,7 +11,7 @@ use anyhow::Result;
 use app::{App, AppEvent, ApiStatus, InputMode, Tab};
 use crossterm::{
     cursor::Show,
-    event::{self, DisableMouseCapture, Event, KeyCode, KeyModifiers},
+    event::{self, DisableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
         event_tx,
         api_status.clone(),
         app.tidal.script_path.clone(),
-        app.tidal.quality,
+        app.shared_quality.clone(),
         app.tidal.python_path.clone(),
     ));
 
@@ -119,7 +119,12 @@ async fn run_app<B: ratatui::backend::Backend>(
                 }
 
                 if let Ok(mut s) = api_status.write() {
-                    *s = app.api_status_snapshot();
+                    if app.api_dirty {
+                        *s = app.api_status_snapshot();
+                        app.api_dirty = false;
+                    } else {
+                        app.update_api_status_tick(&mut s);
+                    }
                 }
 
                 if event::poll(Duration::from_millis(0))?
@@ -132,8 +137,9 @@ async fn run_app<B: ratatui::backend::Backend>(
                         }
                         match app.input_mode {
                             InputMode::Normal => handle_normal(key.code, app),
-                            InputMode::Search => handle_search(key.code, app),
+                            InputMode::Search => handle_search(key, app),
                         }
+                        app.api_dirty = true;
                         if app.should_quit {
                             return Ok(());
                         }
@@ -149,15 +155,25 @@ async fn run_app<B: ratatui::backend::Backend>(
     }
 }
 fn handle_normal(key: KeyCode, app: &mut App) {
+    if app.show_help {
+        if matches!(key, KeyCode::Esc | KeyCode::Char('?')) {
+            app.show_help = false;
+        }
+        return;
+    }
+
     match key {
         KeyCode::Char('q') => {
             app.player.stop();
             app.update_media_controls();
             app.should_quit = true;
         }
+        KeyCode::Char('?') => {
+            app.show_help = !app.show_help;
+        }
         KeyCode::Char('/') | KeyCode::Char('s') => {
             app.input_mode = InputMode::Search;
-            app.search_input.clear();
+            app.search_clear();
         }
         KeyCode::Esc if app.device_code.is_some() => {
             app.cancel_login();
@@ -219,12 +235,26 @@ fn handle_normal(key: KeyCode, app: &mut App) {
         }
         KeyCode::Char('n') => {
             if app.active_tab == Tab::Library {
-                if app.authenticated { app.load_new_releases_bg(); }
+                if app.authenticated {
+                    app.load_new_releases_bg();
+                } else {
+                    app.status_msg = app.lang.strings().status_login_required_short.to_string();
+                }
             } else {
                 app.play_next_bg();
             }
-        },
+        }
+        KeyCode::Char('N') => {
+            if app.authenticated {
+                app.load_new_releases_bg();
+            } else {
+                app.status_msg = app.lang.strings().status_login_required_short.to_string();
+            }
+        }
+        KeyCode::Char('>') => app.play_next_bg(),
         KeyCode::Char('p') => app.play_prev_bg(),
+        KeyCode::Char('z') => app.toggle_shuffle(),
+        KeyCode::Char('c') => app.cycle_repeat(),
         KeyCode::Char('r') => app.start_radio_bg(),
         KeyCode::Right => {
             let ok = app.player.seek_forward();
@@ -252,8 +282,8 @@ fn handle_normal(key: KeyCode, app: &mut App) {
     app.update_media_controls();
 }
 
-fn handle_search(key: KeyCode, app: &mut App) {
-    match key {
+fn handle_search(key: KeyEvent, app: &mut App) {
+    match key.code {
         KeyCode::Esc => {
             app.input_mode = InputMode::Normal;
         }
@@ -261,11 +291,23 @@ fn handle_search(key: KeyCode, app: &mut App) {
             app.input_mode = InputMode::Normal;
             app.do_search_bg();
         }
-        KeyCode::Backspace => {
-            app.search_input.pop();
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.search_clear();
         }
-        KeyCode::Char(c) => {
-            app.search_input.push(c);
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.search_delete_word();
+        }
+        KeyCode::Left => app.search_move_left(),
+        KeyCode::Right => app.search_move_right(),
+        KeyCode::Home => app.search_home(),
+        KeyCode::End => app.search_end(),
+        KeyCode::Backspace => app.search_backspace(),
+        KeyCode::Delete => app.search_delete(),
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            app.search_insert(c);
         }
         _ => {}
     }

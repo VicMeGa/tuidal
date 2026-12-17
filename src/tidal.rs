@@ -116,7 +116,6 @@ pub struct StreamInfo {
     pub sample_rate: u32,
     pub codec:       String,
     pub quality:     Option<String>,
-    #[allow(dead_code)]
     pub cover_url:   Option<String>,
 }
 
