@@ -167,20 +167,23 @@ cargo run
 | `/` or `s` | Search |
 | `Enter` | Play selected |
 | `Space` | Pause / Resume |
-| `n` / `p` | Next / Previous track |
+| `n` / `p` | Next / Previous track (`n` loads New Releases on Library tab; `>` always skips next) |
 | `←` / `→` | Seek backward / forward |
 | `+` / `-` | Volume up / down |
 | `Tab` | Cycle tabs (Search → Queue → Now → Library) |
 | `i` | Load library (on Library tab) |
 | `F` | Load favorite tracks |
 | `A` | Load favorite albums |
+| `N` | Load New Releases mix (from any tab) |
+| `z` / `c` | Toggle shuffle / Cycle repeat mode |
 | `r` | Start track radio |
 | `` ` `` | Cycle language (ES/EN/DE/RO) |
+| `?` | Toggle keyboard shortcuts help overlay |
 | `j` / `k` or `↓` / `↑` | Navigate list |
 | `1` | Quality: HiRes FLAC 24bit |
 | `2` | Quality: FLAC 16bit/44.1kHz |
 | `3` | Quality: AAC 320kbps |
-| `L` | Login to Tidal |
+| `L` / `Esc` | Login to Tidal / Cancel pending login or close help |
 | `q` | Quit |
 
 ---

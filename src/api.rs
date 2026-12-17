@@ -19,15 +19,16 @@ struct ApiState {
     tx:            UnboundedSender<AppEvent>,
     status:        Arc<RwLock<ApiStatus>>,
     tidal_script:  String,
-    tidal_quality: Quality,
+    tidal_quality: Arc<RwLock<Quality>>,
     tidal_python:  String,
 }
 
 impl ApiState {
     fn tidal(&self) -> TidalClient {
+        let quality = *self.tidal_quality.read().unwrap();
         TidalClient::with_path_and_quality(
             self.tidal_script.clone(),
-            self.tidal_quality,
+            quality,
             self.tidal_python.clone(),
         )
     }
@@ -41,7 +42,7 @@ pub async fn start_server(
     tx:            UnboundedSender<AppEvent>,
     status:        Arc<RwLock<ApiStatus>>,
     tidal_script:  String,
-    tidal_quality: Quality,
+    tidal_quality: Arc<RwLock<Quality>>,
     tidal_python:  String,
 ) {
     log("start_server: task started");
