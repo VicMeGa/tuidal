@@ -59,6 +59,7 @@ export const api = {
   playlistTracks: (uuid: string) => get<Track[]>(`/library/playlist/${uuid}`),
   mixTracks: (id: string) => get<Track[]>(`/library/mix/${id}`),
   albumTracks: (id: number) => get<Track[]>(`/library/album/${id}`),
+  newReleases: () => get<Track[]>("/library/new-releases"),
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

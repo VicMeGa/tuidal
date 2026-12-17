@@ -7,7 +7,7 @@ export interface Status {
   elapsed: number;
   volume: number;
   progress: number;
-  bit_depth?: number;
+  bit_depth?: number | null;
   sample_rate?: number;
   codec?: string;
   cover_url?: string;
@@ -53,7 +53,7 @@ export interface Playlist {
   title: string;
   numberOfTracks: number;
   duration: number;
-  playlistType: string;
+  type: string;
   publicPlaylist?: boolean;
 }
 

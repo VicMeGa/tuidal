@@ -8,7 +8,7 @@ import {
   Toast,
 } from "@raycast/api";
 import { useEffect, useState } from "react";
-import { api, formatDuration, progressBar } from "./api";
+import { api, formatDuration } from "./api";
 import type { Status } from "./types";
 
 export default function NowPlaying() {
@@ -80,7 +80,7 @@ export default function NowPlaying() {
             {status.codec && (
               <Detail.Metadata.Label
                 title="Quality"
-                text={`${status.bit_depth}bit / ${(status.sample_rate ?? 0) / 1000}kHz ${status.codec.toUpperCase()}`}
+                text={`${status.bit_depth ? `${status.bit_depth}bit / ` : ""}${((status.sample_rate ?? 0) / 1000).toFixed(1).replace(/\.0$/, "")}kHz ${status.codec.toUpperCase()}`}
               />
             )}
             <Detail.Metadata.Separator />
@@ -119,7 +119,7 @@ export default function NowPlaying() {
               title="Start Radio"
               icon={Icon.Speaker}
               onAction={() => cmd(() => api.startRadio())}
-              shortcut={{ modifiers: ["cmd"], key: "r" }}
+              shortcut={{ modifiers: ["cmd", "shift"], key: "r" }}
             />
           </ActionPanel.Section>
           <ActionPanel.Section title="Modes">

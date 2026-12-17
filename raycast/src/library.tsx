@@ -196,6 +196,26 @@ function FavAlbumsDetail() {
   return <FavAlbumList albums={albums} isLoading={loading} />;
 }
 
+function NewReleasesDetail() {
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    api
+      .newReleases()
+      .then(setTracks)
+      .catch(() =>
+        showToast({
+          style: Toast.Style.Failure,
+          title: "Failed to load new releases",
+        }),
+      )
+      .finally(() => setLoading(false));
+  }, []);
+  return (
+    <TrackList tracks={tracks} title="New Releases" isLoading={loading} />
+  );
+}
+
 // ── Main library view ─────────────────────────────────────────────────────────
 
 export default function Library() {
@@ -242,6 +262,19 @@ export default function Library() {
                 title="Open"
                 icon={Icon.ChevronRight}
                 onAction={() => push(<FavAlbumsDetail />)}
+              />
+            </ActionPanel>
+          }
+        />
+        <List.Item
+          icon={Icon.Stars}
+          title="New Releases"
+          actions={
+            <ActionPanel>
+              <Action
+                title="Open"
+                icon={Icon.ChevronRight}
+                onAction={() => push(<NewReleasesDetail />)}
               />
             </ActionPanel>
           }
