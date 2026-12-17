@@ -73,9 +73,10 @@ pub enum AppEvent {
     SearchDone(Result<Vec<Track>, String>),
     StreamReady { track: Track, info: StreamInfo, queue_index: usize, generation: u64 },
     StreamError(String),
-    AuthStarted { url: String, code: String, device_code: String },
+    AuthStarted { url: String, code: String, device_code: String, auth_task: Option<tokio::task::AbortHandle> },
     AuthDone,
     AuthError(String),
+    SessionChecked(bool),
     StatusMsg(String),
     CoverReady { info: CoverInfo, image: DynamicImage },
     CoverError,
@@ -150,15 +151,17 @@ pub struct App {
     pub selected:    usize,
     pub queue_index: Option<usize>,
 
-    pub authenticated: bool,
-    pub status_msg:    String,
-    pub loading:       bool,
-    pub auto_advance:  bool,
-    pub should_quit:   bool,
+    pub authenticated:    bool,
+    pub session_checking: bool,
+    pub status_msg:       String,
+    pub loading:          bool,
+    pub auto_advance:     bool,
+    pub should_quit:      bool,
 
     pub device_code: Option<String>,
     pub user_code:   Option<String>,
     pub auth_url:    Option<String>,
+    pub auth_task:   Option<tokio::task::AbortHandle>,
 
     pub event_tx: Option<UnboundedSender<AppEvent>>,
 
@@ -197,6 +200,7 @@ impl App {
             selected:         0,
             queue_index:      None,
             authenticated:    false,
+            session_checking: false,
             status_msg:       String::new(),
             loading:          false,
             auto_advance:     false,
@@ -204,6 +208,7 @@ impl App {
             device_code:      None,
             user_code:        None,
             auth_url:         None,
+            auth_task:        None,
             event_tx:         None,
             cover_info:       None,
             cover_image:      None,
@@ -284,12 +289,19 @@ impl App {
                     bit_depth:   info.bit_depth,
                     sample_rate: info.sample_rate,
                     codec:       info.codec.clone(),
+                    quality:     info.quality.clone(),
                 };
-                self.status_msg = format!(
-                    "▶ {} — {} | {}/{} {}",
-                    track.artist_names(), track.title,
-                    info.bit_depth, info.sample_rate, info.codec.to_uppercase()
-                );
+                let spec = crate::ui::format_audio_spec(info.bit_depth, info.sample_rate, &info.codec);
+                let requested = self.tidal.quality.as_api_str();
+                self.status_msg = if let Some(served) = info.quality.as_deref()
+                    && served != requested
+                {
+                    let req_label = self.tidal.quality.label();
+                    let got_label = Quality::from_api_str(served).map(|q| q.label()).unwrap_or(served);
+                    self.lang.quality_downgraded(req_label, got_label)
+                } else {
+                    format!("▶ {} — {} | {}", track.artist_names(), track.title, spec)
+                };
                 self.player.play(&info.url, ti);
                 self.loading      = false;
                 self.auto_advance = true;
@@ -299,10 +311,14 @@ impl App {
                 self.status_msg = self.lang.stream_error(&e);
                 self.loading    = false;
             }
-            AppEvent::AuthStarted { url, code, device_code } => {
+            AppEvent::AuthStarted { url, code, device_code, auth_task } => {
+                if let Some(prev) = self.auth_task.take() {
+                    prev.abort();
+                }
                 self.device_code = Some(device_code);
                 self.user_code   = Some(code.clone());
                 self.auth_url    = Some(url.clone());
+                self.auth_task   = auth_task;
                 let url_to_open = if url.starts_with("http://") || url.starts_with("https://") {
                     url.clone()
                 } else {
@@ -320,12 +336,25 @@ impl App {
                 self.device_code   = None;
                 self.user_code     = None;
                 self.auth_url      = None;
+                self.auth_task     = None;
                 self.status_msg    = self.lang.strings().status_auth_done.to_string();
                 self.loading       = false;
             }
             AppEvent::AuthError(e) => {
+                self.auth_task  = None;
                 self.status_msg = self.lang.auth_error(&e);
                 self.loading    = false;
+            }
+            AppEvent::SessionChecked(ok) => {
+                self.session_checking = false;
+                self.loading = false;
+                if ok {
+                    self.authenticated = true;
+                    self.status_msg = self.lang.strings().status_session_active.to_string();
+                } else {
+                    self.authenticated = false;
+                    self.status_msg = self.lang.strings().status_press_l.to_string();
+                }
             }
             AppEvent::StatusMsg(msg) => {
                 self.status_msg = msg;
@@ -585,6 +614,40 @@ tokio::spawn(async move {
         });
     }
 
+    pub fn check_session_bg(&mut self) {
+        self.session_checking = true;
+        self.loading = true;
+        self.status_msg = self.lang.strings().status_session_loading.to_string();
+        let tx = self.tx();
+        let script = self.tidal.script_path.clone();
+        let quality = self.tidal.quality;
+        let python_path = self.tidal.python_path.clone();
+        tokio::spawn(async move {
+            let client = TidalClient::with_path_and_quality(script, quality, python_path);
+            let ok = client.load_session().await.is_ok();
+            let _ = tx.send(AppEvent::SessionChecked(ok));
+        });
+    }
+
+    pub fn cancel_login(&mut self) {
+        if let Some(handle) = self.auth_task.take() {
+            handle.abort();
+        }
+        self.device_code = None;
+        self.user_code = None;
+        self.auth_url = None;
+        self.loading = false;
+        self.status_msg = self.lang.strings().status_login_cancelled.to_string();
+
+        let script = self.tidal.script_path.clone();
+        let quality = self.tidal.quality;
+        let python_path = self.tidal.python_path.clone();
+        tokio::spawn(async move {
+            let client = TidalClient::with_path_and_quality(script, quality, python_path);
+            let _ = client.cancel_device_auth().await;
+        });
+    }
+
     pub fn start_login_bg(&mut self) {
         self.loading    = true;
         self.status_msg = self.lang.strings().status_starting_login.to_string();
@@ -592,11 +655,16 @@ tokio::spawn(async move {
         let script  = self.tidal.script_path.clone();
         let quality = self.tidal.quality;
         let python_path = self.tidal.python_path.clone();
-tokio::spawn(async move {
-            let client = TidalClient::with_path_and_quality(script, quality, python_path.clone());
+        tokio::spawn(async move {
+            let client = TidalClient::with_path_and_quality(script, quality, python_path);
             match client.start_device_auth().await {
-                Ok((device_code, user_code, url)) => {
-                    let _ = tx.send(AppEvent::AuthStarted { url, code: user_code, device_code });
+                Ok((device_code, user_code, url, auth_task)) => {
+                    let _ = tx.send(AppEvent::AuthStarted {
+                        url,
+                        code: user_code,
+                        device_code,
+                        auth_task: Some(auth_task),
+                    });
                 }
                 Err(e) => { let _ = tx.send(AppEvent::AuthError(e.to_string())); }
             }
@@ -793,7 +861,7 @@ tokio::spawn(async move {
                 Some(ti.artist.clone()),
                 Some(ti.album.clone()),
                 Some(ti.duration),
-                Some(ti.bit_depth),
+                ti.bit_depth,
                 Some(ti.sample_rate),
                 Some(ti.codec.clone()),
             )).unwrap_or_default();

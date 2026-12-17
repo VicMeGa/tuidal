@@ -95,11 +95,19 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Span::styled("○ ", Style::default().fg(RED))
     };
+    let quality_label = app
+        .player
+        .current
+        .as_ref()
+        .and_then(|t| t.quality.as_deref())
+        .and_then(crate::tidal::Quality::from_api_str)
+        .map(|q| q.label())
+        .unwrap_or_else(|| app.tidal.quality.label());
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(format!("[{}]  ", app.lang.label()), Style::default().fg(ACCENT2).add_modifier(Modifier::BOLD)),
             auth_icon,
-            Span::styled(app.tidal.quality.label(), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+            Span::styled(quality_label, Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
         ]))
         .alignment(Alignment::Right)
         .block(Block::default()
@@ -259,7 +267,7 @@ fn draw_now_tab(f: &mut Frame, app: &mut App, area: Rect) {
                 Line::from(Span::styled(format!("  {}", truncate(&track.album, max_w)), Style::default().fg(MUTED))),
                 Line::from(""),
                 Line::from(Span::styled(
-                    format!("  {}bit / {}kHz  {}", track.bit_depth, track.sample_rate / 1000, track.codec.to_uppercase()),
+                    format!("  {}", format_audio_spec(track.bit_depth, track.sample_rate, &track.codec)),
                     Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
@@ -406,7 +414,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
                 Span::styled(truncate(&info.artist, 24), Style::default().fg(MUTED)),
                 Span::styled("   ", Style::default()),
                 Span::styled(
-                    format!("{}bit/{}kHz {}", info.bit_depth, info.sample_rate / 1000, info.codec.to_uppercase()),
+                    format_audio_spec(info.bit_depth, info.sample_rate, &info.codec),
                     Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(format!("   {}  vol {}%", app.player.elapsed_str(), app.player.volume), Style::default().fg(MUTED)),
@@ -679,6 +687,19 @@ fn draw_fav_albums(f: &mut Frame, app: &App, area: Rect) {
         area,
         &mut state,
     );
+}
+
+pub fn format_audio_spec(bit_depth: Option<u32>, sample_rate: u32, codec: &str) -> String {
+    let khz = if sample_rate.is_multiple_of(1000) {
+        format!("{}kHz", sample_rate / 1000)
+    } else {
+        format!("{:.1}kHz", sample_rate as f64 / 1000.0)
+    };
+    let codec_up = codec.to_uppercase();
+    match bit_depth {
+        Some(bits) => format!("{bits}bit/{khz} {codec_up}"),
+        None => format!("{khz} {codec_up}"),
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
