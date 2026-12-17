@@ -187,23 +187,21 @@ impl Player {
             }
 
             // Verificar si el proceso terminó
-            if let Some(ref mut child) = self.process {
-                if let Ok(Some(_)) = child.try_wait() {
+            if let Some(ref mut child) = self.process
+                && let Ok(Some(_)) = child.try_wait() {
                     self.process   = None;
                     self.state     = PlayerState::Stopped;
                     self.last_tick = None;
                     let _ = std::fs::remove_file(SOCKET_PATH);
                 }
-            }
         }
     }
 
     pub fn progress(&self) -> f64 {
-        if let Some(info) = &self.current {
-            if info.duration > 0 {
+        if let Some(info) = &self.current
+            && info.duration > 0 {
                 return (self.elapsed.as_secs_f64() / info.duration as f64).min(1.0);
             }
-        }
         0.0
     }
 

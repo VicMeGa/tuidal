@@ -172,6 +172,10 @@ cargo run
 | `+` / `-` | Volume up / down |
 | `Tab` | Cycle tabs (Search → Queue → Now → Library) |
 | `i` | Load library (on Library tab) |
+| `F` | Load favorite tracks |
+| `A` | Load favorite albums |
+| `r` | Start track radio |
+| `` ` `` | Cycle language (ES/EN/DE/RO) |
 | `j` / `k` or `↓` / `↑` | Navigate list |
 | `1` | Quality: HiRes FLAC 24bit |
 | `2` | Quality: FLAC 16bit/44.1kHz |
@@ -189,9 +193,14 @@ tuidal/
 │   ├── main.rs       # Entry point, event loop
 │   ├── app.rs        # Application state and background tasks
 │   ├── ui.rs         # Terminal UI rendering (ratatui)
-│   ├── tidal.rs      # Rust client — calls tidal.py as subprocess
-│   └── player.rs     # mpv subprocess wrapper
-├── tidal.py          # Python bridge to tidalapi
+│   ├── tidal.rs          # Rust client — calls tidal.py as subprocess
+│   ├── player.rs         # mpv subprocess wrapper (Unix IPC socket)
+│   ├── api.rs            # Local Axum HTTP API server (port 7837)
+│   ├── i18n.rs           # Localization (ES, EN, DE, RO)
+│   ├── log.rs            # Cache-scoped debug logger
+│   └── media_controls.rs # OS media keys & Now Playing (souvlaki)
+├── raycast/              # Raycast extension
+├── tidal.py              # Python bridge to tidalapi
 └── Cargo.toml
 ```
 
@@ -206,7 +215,7 @@ Rust TUI  ──subprocess──►  tidal.py  ──►  Tidal API
 (ratatui)                  (tidalapi)
 ```
 
-`tidal.py` handles all Tidal API calls and OAuth authentication via [tidalapi](https://github.com/EbbLabs/python-tidal). It communicates with the Rust process via stdin/stdout as JSON. This approach avoids dealing with Tidal's unofficial API credentials directly in Rust, and benefits from tidalapi's maintained session handling.
+`tidal.py` handles all Tidal API calls and OAuth authentication via [tidalapi](https://github.com/EbbLabs/python-tidal). It communicates with the Rust process via one-shot CLI arguments and JSON on stdout. This approach avoids dealing with Tidal's unofficial API credentials directly in Rust, and benefits from tidalapi's maintained session handling.
 
 ---
 
